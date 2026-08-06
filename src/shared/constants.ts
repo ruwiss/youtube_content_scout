@@ -1,0 +1,51 @@
+import type { AppSettings, DayWindow } from './types'
+
+export const APP_NAME = 'YouTube Hot Subs'
+
+export const URLS = {
+  channelsFeed: 'https://www.youtube.com/feed/channels',
+  youtubeOrigin: 'https://www.youtube.com',
+  innertubeBrowse: 'https://www.youtube.com/youtubei/v1/browse',
+} as const
+
+/** YouTube web client public key (not a user Google Cloud key). */
+export const INNERTUBE_API_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'
+
+/** Fallback WEB client version; live version is scraped when possible. */
+export const INNERTUBE_CLIENT_VERSION = '2.20250320.01.00'
+
+export const DAY_OPTIONS: DayWindow[] = [1, 3, 5, 7]
+
+export const MIN_FEED_TTL_MS = 60 * 60 * 1000 // 1 hour floor
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  defaultDays: 3,
+  hideShorts: true,
+  /** Tuned for ~500–800 channels: high throughput, adaptive backoff on 429. */
+  concurrency: 14,
+  feedTtlMs: MIN_FEED_TTL_MS, // 1 hour
+  channelScanTtlMs: 7 * 24 * 60 * 60 * 1000,
+  /** Rising content first (views / hour) */
+  sortMode: 'velocity',
+  minViews: 0,
+  minVelocity: 0,
+}
+
+export const MIN_VIEWS_PRESETS = [0, 1_000, 5_000, 10_000, 50_000, 100_000] as const
+
+
+export const CHECKPOINT_EVERY = 40
+export const REQUEST_TIMEOUT_MS = 12_000
+/** Healthy path — keep tight for 700+ channels. */
+export const REQUEST_JITTER_MS = [30, 90] as const
+/** After rate-limit, back off harder. */
+export const BACKOFF_JITTER_MS = [400, 900] as const
+export const MAX_PAGES_PER_CHANNEL = 12
+export const VIDEO_GC_DAYS = 14
+export const KEEPALIVE_PORT = 'yt-hot-subs-keepalive'
+export const MIN_CONCURRENCY = 3
+export const MAX_CONCURRENCY = 18
+
+export const STORAGE_KEYS = {
+  settings: 'settings',
+} as const
