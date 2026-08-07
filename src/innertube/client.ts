@@ -8,6 +8,7 @@ import {
 import type { Channel, DayWindow, Video } from '../shared/types'
 import { dedupeChannelName } from '../shared/channel-display'
 import { cutoffForDays } from '../shared/filter-sort'
+import { normalizeThumbnailUrl } from '../shared/thumbnails'
 import {
   parseBrowseResponse,
   parseChannelVideosPage,
@@ -65,7 +66,7 @@ function toVideo(item: ParsedVideoItem, channel: Channel, now: number): Video | 
     title: item.title,
     publishedAt: item.publishedAt,
     viewCount: item.viewCount,
-    thumbnailUrl: item.thumbnailUrl,
+    thumbnailUrl: normalizeThumbnailUrl(item.videoId, item.thumbnailUrl),
     isShort: item.isShort,
     durationSeconds: item.durationSeconds ?? undefined,
     fetchedAt: now,

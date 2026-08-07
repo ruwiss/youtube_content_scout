@@ -353,14 +353,27 @@ a:focus-visible {
 .thumb-wrap {
   position: relative;
   aspect-ratio: 16 / 9;
-  background: oklch(10% 0.01 260);
+  background: oklch(12% 0.015 260);
+  overflow: hidden;
 }
 
+.thumb-wrap .thumb-img,
 .thumb-wrap img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  background: oklch(12% 0.015 260);
+}
+
+.thumb-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, oklch(16% 0.02 260), oklch(12% 0.02 280));
+  color: oklch(70% 0.04 260 / 0.7);
+  font-size: 1.5rem;
 }
 
 .badge {

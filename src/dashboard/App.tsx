@@ -22,6 +22,7 @@ import {
   dedupeChannelName,
 } from '../shared/channel-display'
 import logoUrl from '../../public/icons/icon128.png'
+import { VideoThumb } from './VideoThumb'
 
 function send<T = unknown>(msg: ExtensionMessage): Promise<T> {
   return chrome.runtime.sendMessage(msg) as Promise<T>
@@ -620,7 +621,7 @@ export function App() {
                   rel="noreferrer"
                 >
                   <div className="thumb-wrap">
-                    <img src={v.thumbnailUrl} alt="" loading="lazy" />
+                    <VideoThumb videoId={v.videoId} src={v.thumbnailUrl} />
                     <span className="badge">{formatViews(v.viewCount)}</span>
                     {sortMode === 'velocity' ? (
                       <span className="badge velocity" title="İzlenme / saat">
