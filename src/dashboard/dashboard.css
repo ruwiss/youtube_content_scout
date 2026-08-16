@@ -60,6 +60,7 @@ a:focus-visible {
   padding: var(--space-md) var(--space-xs);
   border-inline-end: var(--rule);
   background: var(--color-paper);
+  overflow: visible;
 }
 
 .rail-brand {
@@ -80,7 +81,7 @@ a:focus-visible {
 
 .wordmark {
   font-family: var(--font-display);
-  font-size: var(--text-md);
+  font-size: 0.9375rem;
   font-weight: 500;
   font-style: normal;
   letter-spacing: -0.03em;
