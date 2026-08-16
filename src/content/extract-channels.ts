@@ -1,5 +1,6 @@
 import type { Channel } from '../shared/types'
 import { dedupeChannelName } from '../shared/channel-display'
+import { t } from '../shared/i18n'
 import { SELECTORS } from './selectors'
 import { autoScrollSubscriptionsFeed } from './scroll'
 
@@ -202,14 +203,14 @@ export async function runExtraction(
   signal?: AbortSignal,
 ): Promise<Channel[]> {
   if (!location.href.includes('/feed/channels')) {
-    throw new Error('Abonelik listesi sayfasında değilsiniz (/feed/channels).')
+    throw new Error(t().notOnChannelsPage)
   }
 
-  onProgress(0, 'Kanallar yükleniyor…')
+  onProgress(0, t().loadingChannels)
 
   await autoScrollSubscriptionsFeed({
     signal,
-    onTick: (count) => onProgress(count, `Kaydırılıyor… ${count} kanal`),
+    onTick: (count) => onProgress(count, t().scrollingChannels(count)),
   })
 
   window.scrollTo(0, 0)
@@ -220,11 +221,11 @@ export async function runExtraction(
   const channels = parseChannelCards()
   if (!channels.length) {
     if (!isLoggedInHint()) {
-      throw new Error('YouTube’da giriş yapılmamış görünüyor. Giriş yapıp tekrar deneyin.')
+      throw new Error(t().notSignedIn)
     }
-    throw new Error('Hiç kanal bulunamadı. Sayfayı yenileyip tekrar deneyin.')
+    throw new Error(t().noChannelsFound)
   }
 
-  onProgress(channels.length, `${channels.length} kanal bulundu`, channels)
+  onProgress(channels.length, t().channelsFound(channels.length), channels)
   return channels
 }

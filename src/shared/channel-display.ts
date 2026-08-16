@@ -1,3 +1,5 @@
+import { t } from './i18n'
+
 /** Collapse accidental "Name Name" / word-doubled titles from YouTube DOM. */
 export function dedupeChannelName(raw: string): string {
   let s = raw.replace(/\s+/g, ' ').trim()
@@ -40,7 +42,7 @@ export function channelSecondaryLabel(channel: {
     }
   }
   if (channel.channelId.startsWith('@')) return channel.channelId
-  if (channel.channelId.startsWith('UC')) return 'YouTube kanalı'
+  if (channel.channelId.startsWith('UC')) return t().youtubeChannel
   return channel.channelId
 }
 

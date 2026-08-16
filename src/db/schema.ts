@@ -1,7 +1,8 @@
 import Dexie, { type Table } from 'dexie'
 import type { AppSettings, Channel, Video } from '../shared/types'
-import { DEFAULT_SETTINGS, MIN_FEED_TTL_MS } from '../shared/constants'
+import { DEFAULT_SETTINGS } from '../shared/constants'
 import { dedupeChannelName } from '../shared/channel-display'
+import { SHORT_MAX_SECONDS, titleLooksLikeShort } from '../shared/parse-helpers'
 
 export interface MetaRow {
   key: string
@@ -50,19 +51,15 @@ function normalizeChannel(c: Channel): Channel {
 export async function getSettings(): Promise<AppSettings> {
   const row = await db.meta.get('settings')
   const merged = { ...DEFAULT_SETTINGS, ...(row?.value as Partial<AppSettings> | undefined) }
-  // Never allow cache shorter than 1 hour
-  if (!merged.feedTtlMs || merged.feedTtlMs < MIN_FEED_TTL_MS) {
-    merged.feedTtlMs = MIN_FEED_TTL_MS
-  }
+  // Cache never expires on its own — user refreshes manually
+  merged.feedTtlMs = 0
+  if (![0, 1, 3, 5, 7].includes(merged.defaultDays)) merged.defaultDays = 7
   return merged
 }
 
 export async function setSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
   const current = await getSettings()
-  const next = { ...current, ...partial }
-  if (!next.feedTtlMs || next.feedTtlMs < MIN_FEED_TTL_MS) {
-    next.feedTtlMs = MIN_FEED_TTL_MS
-  }
+  const next = { ...current, ...partial, feedTtlMs: 0 }
   await db.meta.put({ key: 'settings', value: next })
   return next
 }
@@ -80,11 +77,25 @@ export async function setMeta(key: string, value: unknown): Promise<void> {
 export async function replaceChannels(channels: Channel[]): Promise<void> {
   const existing = await db.channels.toArray()
   const byId = new Map(existing.map((c) => [c.channelId, c]))
+  const byHandle = new Map(
+    existing.filter((c) => c.handle).map((c) => [c.handle!.toLowerCase(), c]),
+  )
 
   const merged = channels.map((incoming) => {
-    const prev = byId.get(incoming.channelId)
+    const handleKey = incoming.handle?.toLowerCase()
+    const prev =
+      byId.get(incoming.channelId) ||
+      (handleKey ? byHandle.get(handleKey) : undefined) ||
+      (incoming.channelId.startsWith('@')
+        ? byHandle.get(incoming.channelId.toLowerCase())
+        : undefined)
+    // Keep stable UC id so existing videos stay matched after a rescan
+    const channelId =
+      prev?.channelId.startsWith('UC') ? prev.channelId : incoming.channelId
     return normalizeChannel({
       ...incoming,
+      channelId,
+      handle: incoming.handle || prev?.handle,
       enabled: prev ? prev.enabled !== false : incoming.enabled !== false,
       feedFetchedAt: prev?.feedFetchedAt,
       feedStatus: prev?.feedStatus ?? 'pending',
@@ -138,17 +149,113 @@ export async function setAllChannelsEnabled(enabled: boolean): Promise<number> {
 
 export async function upsertVideos(videos: Video[]): Promise<void> {
   if (!videos.length) return
-  await db.videos.bulkPut(videos)
+  const existing = await db.videos.bulkGet(videos.map((v) => v.videoId))
+  const merged = videos.map((v, i) => {
+    const prev = existing[i]
+    if (!prev) return v
+    return {
+      ...prev,
+      ...v,
+      viewCount: v.viewCount > 0 ? v.viewCount : prev.viewCount,
+      publishedAt: v.publishedAt || prev.publishedAt,
+      thumbnailUrl: v.thumbnailUrl || prev.thumbnailUrl,
+      durationSeconds: v.durationSeconds ?? prev.durationSeconds,
+      isShort: v.isShort || prev.isShort,
+    }
+  })
+  await db.videos.bulkPut(merged)
+}
+
+/** Successful channel fetch: drop that channel's previous rows, keep the new set. */
+export async function replaceChannelVideos(channelId: string, videos: Video[]): Promise<void> {
+  await db.transaction('rw', db.videos, async () => {
+    await db.videos.where('channelId').equals(channelId).delete()
+    if (videos.length) await db.videos.bulkPut(videos)
+  })
+}
+
+/** After @handle → UC resolve, keep previously stored videos attached. */
+export async function remappingChannelVideos(fromId: string, toId: string): Promise<void> {
+  if (!fromId || !toId || fromId === toId) return
+  const rows = await db.videos.where('channelId').equals(fromId).toArray()
+  if (!rows.length) return
+  await db.videos.bulkPut(rows.map((v) => ({ ...v, channelId: toId })))
 }
 
 export async function getAllVideos(): Promise<Video[]> {
   return db.videos.toArray()
 }
 
+/** Fix unix-seconds / zero publishedAt in place. */
+export async function healStoredPublishedAt(): Promise<number> {
+  const all = await db.videos.toArray()
+  const next: Video[] = []
+  for (const v of all) {
+    let p = v.publishedAt
+    if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) {
+      p = v.fetchedAt || 0
+    } else if (p < 1e12) {
+      p *= 1000
+    }
+    const short =
+      v.isShort ||
+      (v.durationSeconds != null && v.durationSeconds > 0 && v.durationSeconds <= SHORT_MAX_SECONDS) ||
+      titleLooksLikeShort(v.title)
+    if ((p && p !== v.publishedAt) || short !== v.isShort) {
+      next.push({ ...v, publishedAt: p || v.publishedAt, isShort: short })
+    }
+  }
+  if (next.length) await db.videos.bulkPut(next)
+  return next.length
+}
+
+/** Overlay exact publish times onto existing rows (RSS repair). */
+export async function patchVideoDurations(
+  updates: Array<{ videoId: string; durationSeconds: number; isShort?: boolean }>,
+): Promise<number> {
+  if (!updates.length) return 0
+  const rows = await db.videos.bulkGet(updates.map((u) => u.videoId))
+  const next: Video[] = []
+  for (let i = 0; i < updates.length; i++) {
+    const prev = rows[i]
+    if (!prev) continue
+    const durationSeconds = updates[i].durationSeconds
+    const isShort =
+      updates[i].isShort ||
+      prev.isShort ||
+      (durationSeconds > 0 && durationSeconds <= SHORT_MAX_SECONDS) ||
+      titleLooksLikeShort(prev.title)
+    if (prev.durationSeconds === durationSeconds && prev.isShort === isShort) continue
+    next.push({ ...prev, durationSeconds, isShort })
+  }
+  if (next.length) await db.videos.bulkPut(next)
+  return next.length
+}
+
+export async function patchVideoPublishedAt(
+  updates: Array<{ videoId: string; publishedAt: number }>,
+): Promise<number> {
+  if (!updates.length) return 0
+  const rows = await db.videos.bulkGet(updates.map((u) => u.videoId))
+  const next: Video[] = []
+  for (let i = 0; i < updates.length; i++) {
+    const prev = rows[i]
+    if (!prev) continue
+    if (prev.publishedAt === updates[i].publishedAt) continue
+    next.push({ ...prev, publishedAt: updates[i].publishedAt })
+  }
+  if (next.length) await db.videos.bulkPut(next)
+  return next.length
+}
+
 /** Videos only from currently enabled channels. */
 export async function getVideosForEnabledChannels(): Promise<Video[]> {
   const enabled = await getEnabledChannels()
-  const ids = new Set(enabled.map((c) => c.channelId))
+  const ids = new Set<string>()
+  for (const c of enabled) {
+    ids.add(c.channelId)
+    if (c.handle) ids.add(c.handle)
+  }
   const videos = await db.videos.toArray()
   return videos.filter((v) => ids.has(v.channelId))
 }

@@ -2,9 +2,9 @@ import { defineManifest } from '@crxjs/vite-plugin'
 
 export default defineManifest({
   manifest_version: 3,
-  name: 'YouTube Hot Subs',
-  description:
-    'Abone olduğun kanalların son 1–7 günde en çok izlenen videolarını listeler. API key gerekmez.',
+  default_locale: 'en',
+  name: '__MSG_extName__',
+  description: '__MSG_extDescription__',
   version: '1.0.0',
   icons: {
     '16': 'icons/icon16.png',
@@ -13,7 +13,7 @@ export default defineManifest({
   },
   action: {
     default_popup: 'src/popup/popup.html',
-    default_title: 'YouTube Hot Subs',
+    default_title: '__MSG_extName__',
     default_icon: {
       '16': 'icons/icon16.png',
       '48': 'icons/icon48.png',

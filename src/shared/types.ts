@@ -1,4 +1,5 @@
-export type DayWindow = 1 | 3 | 5 | 7
+/** 0 = every stored video (no date filter) */
+export type DayWindow = 0 | 1 | 3 | 5 | 7
 
 export type FeedStatus = 'ok' | 'error' | 'pending'
 
@@ -15,7 +16,7 @@ export interface Channel {
   name: string
   url: string
   avatarUrl?: string
-  /** @handle when known — UI’da UC id yerine gösterilir */
+  /** @handle when known — shown instead of a raw UC id */
   handle?: string
   extractedAt: number
   /** Included in video sync & listings when true (default true). */

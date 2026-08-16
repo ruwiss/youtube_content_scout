@@ -1,13 +1,25 @@
-# YouTube Hot Subs
+# ContentScout
 
-Abone olduğun YouTube kanallarında son **1 / 3 / 5 / 7 gün** içinde yüklenen videoları **izlenme sayısına göre** listeler.
+ContentScout is a Chrome extension that ranks recent uploads from your YouTube subscriptions by view count and view velocity. It is for people who follow hundreds of channels and want the videos that are taking off, not the full subscription feed.
 
-- **API key yok** (Google Cloud gerekmez)
-- **RSS yok** — Innertube browse + continuation ile tarih penceresindeki videolar
-- **300–500 kanal** için cache-first + kanal bazlı TTL
-- Veriler yalnızca tarayıcında (IndexedDB)
+It does not use the YouTube Data API and does not ask for a Google Cloud key. While you are signed in, it reads `youtube.com` and keeps the index in IndexedDB on this computer.
 
-## Kurulum
+English is the default. Switch to Turkish from the popup or the dashboard rail.
+
+**Repo:** [github.com/ruwiss/youtube_content_scout](https://github.com/ruwiss/youtube_content_scout)
+
+## What it does
+
+ContentScout scans `/feed/channels`, then pulls recent uploads with YouTube Innertube browse (RSS as a fallback). You can:
+
+- Filter 1, 3, 5, or 7 days, or show every stored row
+- Sort by pace (views per hour), total views, or newest
+- Hide Shorts (default)
+- Turn individual channels off so they stay out of sync
+
+The day chips only filter what is already stored. Refresh videos to pull the last two weeks from enabled channels.
+
+## Install from source
 
 ```bash
 pnpm install
@@ -15,46 +27,46 @@ pnpm icons
 pnpm build
 ```
 
-1. Chrome’da `chrome://extensions` aç  
-2. **Geliştirici modu**nu aç  
-3. **Paketlenmemiş öğe yükle** → `dist/` klasörünü seç  
-4. YouTube’da giriş yap  
-5. Eklenti ikonu → **Dashboard’u aç** → **Abonelikleri tara**
+1. Open `chrome://extensions`
+2. Turn on Developer mode
+3. Load unpacked and choose the `dist/` folder
+4. Sign in on YouTube
+5. Open ContentScout, then scan subscriptions
 
-## Kullanım
+## How sync works
 
-1. **Abonelikleri tara** — `/feed/channels` üzerinden tüm abonelikleri toplar  
-2. **Kanallar** sekmesi — istemediğin kanalların işaretini kaldır (senkron sadece **aktif** kanallarda)  
-3. Otomatik / **Yenile** — aktif kanalların videolarını Innertube browse ile çeker  
-4. **Hataları yeniden dene** — başarısız kanalları tekrar dener (otomatik 2. tur da var)  
-5. **1g / 3g / 5g / 7g** — yalnızca listeyi filtreler (ağ yok)  
-6. **Shorts** — varsayılan kapalı  
+| Piece | Behavior |
+| --- | --- |
+| Workers | About 14 in parallel; drops on HTTP 429 |
+| Channel list | Reused for about 7 days |
+| Video rows | Stay until you hit Refresh |
+| Storage | IndexedDB in the browser |
+| Network | `youtube.com` only |
 
-## Senkron (700+ kanal)
+The Innertube key in the source is YouTube's public web client key, not a personal credential.
 
-- Sadece **enabled** kanallar çekilir  
-- Varsayılan **14 paralel** worker, 429’da otomatik düşer  
-- Önce Innertube JSON browse (HTML’den hızlı); boşsa HTML yedek  
-- 30 dk kanal TTL + cache-first açılış  
-- Hata sonrası **Hataları yeniden dene** butonu  
+## Privacy
 
-## Önbellek
+No analytics and no first-party server. See [PRIVACY.md](PRIVACY.md).
 
-| Veri | Süre |
-|------|------|
-| Abonelik listesi | ~7 gün (enabled tercihleri korunur) |
-| Kanal videoları | ~30 dk (sadece bayat / hata kanallar) |
+## FAQ
 
-Dashboard açılışında taze cache varsa **ağ isteği atılmaz**.
+### Does ContentScout need a YouTube API key?
 
-## Geliştirme
+No. It uses the signed-in YouTube session in Chrome and YouTube's public web client endpoints.
 
-```bash
-pnpm dev
-```
+### Where does subscription data go?
 
-`chrome://extensions` içinde eklentiyi yenile; HMR CRX eklentisi ile çalışır.
+Only onto this machine (IndexedDB plus the language setting in `chrome.storage.local`). ContentScout does not upload your channel list.
 
-## Gizlilik
+### How is this different from YouTube's subscription feed?
 
-Harici sunucu yok. İstekler yalnızca `youtube.com` adresine gider. Analitik yok.
+YouTube's feed is chronological and mixed. ContentScout ranks the same subscriptions by how fast a video is picking up views, and lets you drop channels from the catalogue.
+
+### English or Turkish?
+
+English by default. The UI, Chrome store strings, and number formats switch together.
+
+## License
+
+[MIT](LICENSE)

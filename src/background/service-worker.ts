@@ -1,6 +1,7 @@
 import type { ExtensionMessage } from '../shared/messages'
 import { KEEPALIVE_PORT, URLS } from '../shared/constants'
 import type { Channel, DayWindow, FetchMode, ScanProgress } from '../shared/types'
+import { hydrateLocale, t } from '../shared/i18n'
 import {
   getAllChannels,
   getEnabledChannels,
@@ -13,15 +14,25 @@ import {
   setChannelsEnabled,
   setMeta,
   setSettings,
+  healStoredPublishedAt,
   upsertChannels,
 } from '../db/schema'
-import { filterAndSortVideos } from '../shared/filter-sort'
+import { effectivePublishedAt, filterAndSortVideos } from '../shared/filter-sort'
 import { dedupeChannelName } from '../shared/channel-display'
-import { decideFetchMode, requestFetchCancel, runVideoFetch } from './fetch-runner'
+import {
+  decideFetchMode,
+  requestFetchCancel,
+  hydrateVideoDurations,
+  repairPublishedAtFromRss,
+  runVideoFetch,
+} from './fetch-runner'
 
 let scanRunning = false
 let scanProgress: ScanProgress | undefined
 let fetchRunning = false
+let repairRunning = false
+let hydrateRunning = false
+let hydrateQueue: string[] = []
 let scanTabId: number | undefined
 
 function broadcast(msg: ExtensionMessage): void {
@@ -35,7 +46,7 @@ async function openChannelsTab(): Promise<number> {
     return tabs[0].id
   }
   const tab = await chrome.tabs.create({ url: URLS.channelsFeed, active: true })
-  if (!tab.id) throw new Error('Sekme açılamadı')
+  if (!tab.id) throw new Error(t().tabOpenFailed)
   return tab.id
 }
 
@@ -55,11 +66,11 @@ function waitTabComplete(tabId: number): Promise<void> {
     setTimeout(done, 15_000)
   })
 }
-
 async function startChannelScan(): Promise<void> {
   if (scanRunning) return
   scanRunning = true
-  scanProgress = { found: 0, status: 'Sayfa açılıyor…' }
+  await hydrateLocale()
+  scanProgress = { found: 0, status: t().openingPage }
   broadcast({ type: 'channels:progress', progress: scanProgress })
 
   try {
@@ -87,9 +98,7 @@ async function startChannelScan(): Promise<void> {
         await chrome.tabs.sendMessage(tabId, { type: 'ping' })
         ok = true
       } catch {
-        throw new Error(
-          'YouTube sayfasına bağlanılamadı. Sayfayı yenileyip tekrar deneyin.',
-        )
+        throw new Error(t().youtubeConnectFailed)
       }
     }
 
@@ -116,7 +125,7 @@ async function handleExtractComplete(channels: Channel[]): Promise<void> {
   await replaceChannels(channels.map((c) => ({ ...c, enabled: c.enabled !== false })))
   await setMeta('lastChannelScanAt', Date.now())
   scanRunning = false
-  scanProgress = { found: channels.length, status: 'Tamam' }
+  scanProgress = { found: channels.length, status: t().done }
   broadcast({ type: 'channels:complete', count: channels.length })
 }
 
@@ -139,13 +148,8 @@ async function startVideoFetch(opts: {
     const days = opts.days ?? settings.defaultDays
     const enabled = await getEnabledChannels()
     const videos = await getVideosForEnabledChannels()
-    const now = Date.now()
     const stale = enabled.filter(
-      (c) =>
-        !c.feedFetchedAt ||
-        c.feedStatus === 'error' ||
-        c.feedStatus === 'pending' ||
-        now - c.feedFetchedAt > settings.feedTtlMs,
+      (c) => !c.feedFetchedAt || c.feedStatus === 'error' || c.feedStatus === 'pending',
     ).length
 
     const mode =
@@ -213,6 +217,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
   void (async () => {
+    await hydrateLocale()
     try {
       switch (message.type) {
         case 'dashboard:open': {
@@ -255,7 +260,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
         }
         case 'channels:setEnabled': {
           const channel = await setChannelEnabled(message.channelId, message.enabled)
-          if (!channel) throw new Error('Kanal bulunamadı')
+          if (!channel) throw new Error(t().channelNotFound)
           sendResponse({ type: 'channels:setEnabled:reply', channel } satisfies ExtensionMessage)
           break
         }
@@ -305,9 +310,56 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           sendResponse({ ok: true })
           break
         }
+        case 'videos:repairDates': {
+          if (repairRunning) {
+            sendResponse({ ok: true, running: true })
+            break
+          }
+          repairRunning = true
+          try {
+            await healStoredPublishedAt()
+            const updated = await repairPublishedAtFromRss()
+            broadcast({ type: 'videos:datesRepaired', updated })
+            sendResponse({ ok: true, updated })
+          } catch (e) {
+            broadcast({
+              type: 'videos:error',
+              message: e instanceof Error ? e.message : String(e),
+            })
+            sendResponse({ error: e instanceof Error ? e.message : String(e) })
+          } finally {
+            repairRunning = false
+          }
+          break
+        }
+        case 'videos:hydrateDurations': {
+          hydrateQueue.push(...message.videoIds)
+          sendResponse({ ok: true, queued: message.videoIds.length })
+          if (hydrateRunning) break
+          hydrateRunning = true
+          void (async () => {
+            try {
+              while (hydrateQueue.length) {
+                const batch = [...new Set(hydrateQueue.splice(0, 40))]
+                const updated = await hydrateVideoDurations(batch)
+                broadcast({ type: 'videos:durationsUpdated', updated })
+              }
+            } finally {
+              hydrateRunning = false
+            }
+          })()
+          break
+        }
         case 'videos:query': {
+          await healStoredPublishedAt()
           const all = await getVideosForEnabledChannels()
           const settings = await getSettings()
+          const inWindow = filterAndSortVideos(all, {
+            days: message.days,
+            hideShorts: false,
+            sort: 'newest',
+            minViews: 0,
+          })
           const videos = filterAndSortVideos(all, {
             days: message.days,
             hideShorts: message.hideShorts,
@@ -317,6 +369,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
             minVelocity: message.minVelocity ?? settings.minVelocity ?? 0,
           }).map((v) => ({
             ...v,
+            publishedAt: effectivePublishedAt(v),
             channelName: dedupeChannelName(v.channelName),
           }))
           const meta = await buildMeta()
@@ -325,6 +378,8 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
             videos,
             meta,
             fromCache: true,
+            storedCount: all.length,
+            inWindowCount: inWindow.length,
           } satisfies ExtensionMessage)
           break
         }

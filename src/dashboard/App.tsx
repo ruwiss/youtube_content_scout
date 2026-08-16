@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ExtensionMessage } from '../shared/messages'
 import type {
   Channel,
@@ -8,12 +8,13 @@ import type {
   SortMode,
   Video,
 } from '../shared/types'
-import { DAY_OPTIONS, MIN_VIEWS_PRESETS } from '../shared/constants'
+import { DAY_OPTIONS, MIN_VIEWS_PRESETS, APP_NAME } from '../shared/constants'
 import {
   formatDuration,
   formatLastUpdate,
   formatRelativeTime,
   formatViews,
+  minViewsLabel,
 } from '../shared/format'
 import { formatVelocity, videoVelocity } from '../shared/filter-sort'
 import {
@@ -21,7 +22,15 @@ import {
   channelSecondaryLabel,
   dedupeChannelName,
 } from '../shared/channel-display'
-import logoUrl from '../../public/icons/icon128.png'
+import { BrandMark } from '../shared/BrandMark'
+import { LocaleSwitch } from '../shared/LocaleSwitch'
+import {
+  applyDocumentLocale,
+  hydrateLocale,
+  persistLocale,
+  t,
+  type Locale,
+} from '../shared/i18n'
 import { VideoThumb } from './VideoThumb'
 
 function send<T = unknown>(msg: ExtensionMessage): Promise<T> {
@@ -31,22 +40,17 @@ function send<T = unknown>(msg: ExtensionMessage): Promise<T> {
 type Tab = 'videos' | 'channels'
 
 function statusLabel(c: Channel): { text: string; cls: string } {
-  if (!c.enabled) return { text: 'kapalı', cls: 'pending' }
-  if (c.feedStatus === 'ok') return { text: 'ok', cls: 'ok' }
-  if (c.feedStatus === 'error') return { text: 'hata', cls: 'error' }
-  return { text: 'bekliyor', cls: 'pending' }
-}
-
-function minViewsLabel(n: number): string {
-  if (n <= 0) return 'Tümü'
-  if (n >= 1_000_000) return `${n / 1_000_000}Mn+`
-  if (n >= 1_000) return `${n / 1_000}B+`
-  return `${n}+`
+  const copy = t()
+  if (!c.enabled) return { text: copy.statusOff, cls: 'pending' }
+  if (c.feedStatus === 'ok') return { text: copy.statusOk, cls: 'ok' }
+  if (c.feedStatus === 'error') return { text: copy.statusError, cls: 'error' }
+  return { text: copy.statusPending, cls: 'pending' }
 }
 
 export function App() {
+  const [locale, setLocaleState] = useState<Locale>('en')
   const [tab, setTab] = useState<Tab>('videos')
-  const [days, setDays] = useState<DayWindow>(3)
+  const [days, setDays] = useState<DayWindow>(7)
   const [hideShorts, setHideShorts] = useState(true)
   const [sortMode, setSortMode] = useState<SortMode>('velocity')
   const [minViews, setMinViews] = useState(0)
@@ -64,12 +68,25 @@ export function App() {
   const [error, setError] = useState('')
   const [banner, setBanner] = useState('')
   const [lastErrorCount, setLastErrorCount] = useState(0)
-  /** Pending exclude confirm: single channel or bulk */
+  const [storedCount, setStoredCount] = useState(0)
+  const [inWindowCount, setInWindowCount] = useState(0)
+  const [hydrated, setHydrated] = useState(false)
+  const didRepairRef = useRef(false)
+  const triedDurRef = useRef(new Set<string>())
   const [excludeConfirm, setExcludeConfirm] = useState<
     | { kind: 'one'; channelId: string; name: string; fromVideo?: boolean }
     | { kind: 'bulk'; ids: string[]; label: string }
     | null
   >(null)
+  const [actionConfirm, setActionConfirm] = useState<'scan' | 'refresh' | null>(null)
+
+  const copy = t()
+
+  const changeLocale = (next: Locale) => {
+    void persistLocale(next)
+    applyDocumentLocale(next)
+    setLocaleState(next)
+  }
 
   const loadQuery = useCallback(
     async (
@@ -92,6 +109,24 @@ export function App() {
         setVideos(res.videos)
         setMeta(res.meta)
         setLastErrorCount(res.meta.errorCount)
+        const stored = res.storedCount ?? res.meta.videoCount
+        setStoredCount(stored)
+        setInWindowCount(res.inWindowCount ?? res.videos.length)
+        if (!didRepairRef.current && stored > 0) {
+          didRepairRef.current = true
+          setBanner(t().bannerRepairingDates)
+          void send({ type: 'videos:repairDates' })
+        }
+        const missingDur = res.videos
+          .filter((v) => !(v.durationSeconds && v.durationSeconds > 0))
+          .map((v) => v.videoId)
+          .filter((id) => !triedDurRef.current.has(id))
+        if (missingDur.length) {
+          const batch = missingDur.slice(0, 80)
+          for (const id of batch) triedDurRef.current.add(id)
+          setBanner(t().bannerReadingDurations(missingDur.length))
+          void send({ type: 'videos:hydrateDurations', videoIds: batch })
+        }
       }
       setLoading(false)
     },
@@ -113,35 +148,30 @@ export function App() {
     ;(async () => {
       setLoading(true)
       setError('')
+      const nextLocale = await hydrateLocale()
+      if (!cancelled) {
+        applyDocumentLocale(nextLocale)
+        setLocaleState(nextLocale)
+      }
       const settingsRes = (await send({ type: 'settings:get' })) as ExtensionMessage
-      let d: DayWindow = 3
-      let shorts = true
-      let sort: SortMode = 'velocity'
-      let minV = 0
-      if (settingsRes?.type === 'settings:get:reply') {
-        d = settingsRes.settings.defaultDays
-        shorts = settingsRes.settings.hideShorts
-        sort = settingsRes.settings.sortMode ?? 'velocity'
-        minV = settingsRes.settings.minViews ?? 0
-        if (!cancelled) {
-          setDays(d)
-          setHideShorts(shorts)
-          setSortMode(sort)
-          setMinViews(minV)
-        }
+      if (settingsRes?.type === 'settings:get:reply' && !cancelled) {
+        setDays(settingsRes.settings.defaultDays)
+        setHideShorts(settingsRes.settings.hideShorts)
+        setSortMode(settingsRes.settings.sortMode ?? 'velocity')
+        setMinViews(settingsRes.settings.minViews ?? 0)
       }
       if (!cancelled) {
-        await loadQuery(d, shorts, '', sort, minV)
+        setHydrated(true)
         await loadChannels()
       }
-      await send({ type: 'videos:fetch' })
     })()
     return () => {
       cancelled = true
     }
-  }, [loadQuery, loadChannels])
+  }, [loadChannels])
 
   useEffect(() => {
+    if (!hydrated) return
     void loadQuery(days, hideShorts, search, sortMode, minViews)
     void send({
       type: 'settings:set',
@@ -152,7 +182,7 @@ export function App() {
         minViews,
       },
     })
-  }, [days, hideShorts, search, sortMode, minViews, loadQuery])
+  }, [hydrated, days, hideShorts, search, sortMode, minViews, loadQuery])
 
   useEffect(() => {
     if (tab === 'channels') void loadChannels()
@@ -160,19 +190,24 @@ export function App() {
 
   useEffect(() => {
     const listener = (msg: ExtensionMessage) => {
+      const ui = t()
       if (msg.type === 'videos:progress') {
         setFetching(true)
         setProgress(msg.progress)
         const label =
           msg.progress.mode === 'errors-only'
-            ? 'Hatalar yeniden deneniyor'
+            ? ui.bannerRetryingErrors
             : msg.progress.mode === 'stale-only'
-              ? 'Bayat kanallar'
-              : 'Senkron'
+              ? ui.bannerStaleChannels
+              : ui.bannerSync
         setBanner(
-          `${label}… ${msg.progress.completed}/${msg.progress.total}` +
-            (msg.progress.concurrency ? ` · ×${msg.progress.concurrency}` : '') +
-            (msg.progress.currentChannel ? ` · ${msg.progress.currentChannel}` : ''),
+          ui.bannerProgress(
+            label,
+            msg.progress.completed,
+            msg.progress.total,
+            msg.progress.concurrency,
+            msg.progress.currentChannel,
+          ),
         )
       }
       if (msg.type === 'videos:complete') {
@@ -181,8 +216,8 @@ export function App() {
         setLastErrorCount(msg.progress.errors)
         setBanner(
           msg.fromCache
-            ? 'Önbellekten yüklendi (1 sa cache)'
-            : `Tamam · ${msg.progress.errors ? msg.progress.errors + ' hata · ' : ''}${msg.progress.completed} işlendi`,
+            ? ui.bannerFromCache
+            : ui.bannerDone(msg.progress.errors, msg.progress.completed),
         )
         void loadQuery(days, hideShorts, search, sortMode, minViews)
         void loadChannels()
@@ -191,13 +226,23 @@ export function App() {
         setFetching(false)
         setError(msg.message)
       }
+      if (msg.type === 'videos:datesRepaired') {
+        setBanner(msg.updated > 0 ? ui.bannerDatesUpdated(msg.updated) : ui.bannerListReady)
+        void loadQuery(days, hideShorts, search, sortMode, minViews)
+      }
+      if (msg.type === 'videos:durationsUpdated') {
+        if (msg.updated > 0) {
+          setBanner(ui.bannerDurationsUpdated(msg.updated))
+          void loadQuery(days, hideShorts, search, sortMode, minViews)
+        }
+      }
       if (msg.type === 'channels:progress') {
         setScanning(true)
         setScanStatus(msg.progress.status)
       }
       if (msg.type === 'channels:complete') {
         setScanning(false)
-        setScanStatus(`${msg.count} kanal kaydedildi`)
+        setScanStatus(ui.scanSaved(msg.count))
         void loadChannels()
         void send({ type: 'videos:fetch', mode: 'bootstrap' })
       }
@@ -208,7 +253,7 @@ export function App() {
     }
     chrome.runtime.onMessage.addListener(listener)
     return () => chrome.runtime.onMessage.removeListener(listener)
-  }, [loadQuery, loadChannels, days, hideShorts, search, sortMode, minViews])
+  }, [loadQuery, loadChannels, days, hideShorts, search, sortMode, minViews, locale])
 
   const filteredChannels = useMemo(() => {
     const q = channelSearch.trim().toLowerCase()
@@ -229,10 +274,10 @@ export function App() {
       const ae = a.feedStatus === 'error' ? 0 : 1
       const be = b.feedStatus === 'error' ? 0 : 1
       if (ae !== be) return ae - be
-      return a.name.localeCompare(b.name, 'tr')
+      return a.name.localeCompare(b.name, locale === 'tr' ? 'tr' : 'en')
     })
     return list
-  }, [channels, channelSearch, showErrorsOnly])
+  }, [channels, channelSearch, showErrorsOnly, locale])
 
   const enabledInView = filteredChannels.filter((c) => c.enabled).length
   const pct =
@@ -278,7 +323,6 @@ export function App() {
     void applyEnableChannel(c.channelId)
   }
 
-  /** Uncheck from video card — ask first */
   const disableChannelFromVideo = (channelId: string, name: string, e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
@@ -290,7 +334,7 @@ export function App() {
       setExcludeConfirm({
         kind: 'bulk',
         ids: channels.map((c) => c.channelId),
-        label: `tüm kanallar (${channels.length})`,
+        label: copy.allChannelsLabel(channels.length),
       })
       return
     }
@@ -307,7 +351,7 @@ export function App() {
       setExcludeConfirm({
         kind: 'bulk',
         ids,
-        label: `görünen ${ids.length} kanal`,
+        label: copy.visibleChannelsLabel(ids.length),
       })
       return
     }
@@ -335,89 +379,178 @@ export function App() {
     await loadQuery(days, hideShorts, search, sortMode, minViews)
   }
 
+  const requestScan = () => {
+    setActionConfirm('scan')
+  }
+
+  const requestRefresh = () => {
+    setActionConfirm('refresh')
+  }
+
+  const confirmAction = () => {
+    if (!actionConfirm) return
+    const action = actionConfirm
+    setActionConfirm(null)
+    setError('')
+    if (action === 'scan') {
+      void send({ type: 'channels:scan' })
+      return
+    }
+    void send({ type: 'videos:fetch', force: true, days })
+  }
+
   const retryErrors = () => {
     setError('')
     void send({ type: 'videos:fetch', retryErrors: true, days })
   }
 
+  const indexLine =
+    tab === 'videos'
+      ? copy.indexVideos(videos.length, storedCount, meta?.enabledCount ?? 0)
+      : copy.indexChannels(filteredChannels.length, enabledInView)
+
+  const emptyExtra =
+    storedCount > 0
+      ? inWindowCount > 0
+        ? days === 0
+          ? ''
+          : copy.emptyInWindow(days, inWindowCount)
+        : days === 0
+          ? ''
+          : copy.emptyNoneInDays(days)
+      : ''
+
   return (
     <div className="app">
-      <header className="shell-top">
-        <div className="brand-row">
-          <div className="brand">
-            <img className="brand-logo" src={logoUrl} alt="" width={44} height={44} />
-            <div>
-              <h1>Hot Subs</h1>
-              <p>Uygun kanallarda tutmaya başlayan içerikler</p>
-            </div>
-          </div>
-
-          <nav className="nav-tabs" aria-label="Bölüm">
-            <button
-              type="button"
-              className={`nav-tab ${tab === 'videos' ? 'active' : ''}`}
-              onClick={() => setTab('videos')}
-            >
-              Videolar
-            </button>
-            <button
-              type="button"
-              className={`nav-tab ${tab === 'channels' ? 'active' : ''}`}
-              onClick={() => setTab('channels')}
-            >
-              Kanallar
-              {meta ? ` (${meta.enabledCount}/${meta.channelCount})` : ''}
-            </button>
-          </nav>
+      <nav className="rail" aria-label={copy.navAria}>
+        <div className="rail-brand">
+          <BrandMark size={28} />
+          <span className="wordmark">{APP_NAME}</span>
         </div>
+        <div className="rail-links">
+          <button
+            type="button"
+            className={`rail-link ${tab === 'videos' ? 'is-active' : ''}`}
+            onClick={() => setTab('videos')}
+          >
+            {copy.tabVideos}
+          </button>
+          <button
+            type="button"
+            className={`rail-link ${tab === 'channels' ? 'is-active' : ''}`}
+            onClick={() => setTab('channels')}
+          >
+            {copy.tabChannels}
+            {meta ? (
+              <span className="rail-count">
+                {meta.enabledCount}/{meta.channelCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+        <LocaleSwitch locale={locale} onChange={changeLocale} />
+      </nav>
+
+      <div className="stage">
+        <header className="index-head">
+          <p className="index-line">{indexLine}</p>
+          <div className="index-actions">
+            {tab === 'videos' ? (
+              <>
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={fetching || !meta?.enabledCount}
+                  data-state={fetching ? 'loading' : undefined}
+                  onClick={requestRefresh}
+                >
+                  {fetching ? copy.refreshing : copy.refresh}
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  disabled={scanning}
+                  data-state={scanning ? 'loading' : undefined}
+                  onClick={requestScan}
+                >
+                  {scanning ? copy.scanning : copy.scanSubs}
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="btn btn-ghost" type="button" onClick={() => setAll(true)}>
+                  {copy.enableAll}
+                </button>
+                <button className="btn btn-ghost" type="button" onClick={() => setAll(false)}>
+                  {copy.disableAll}
+                </button>
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={fetching || !meta?.enabledCount}
+                  data-state={fetching ? 'loading' : undefined}
+                  onClick={() => void send({ type: 'videos:fetch', mode: 'stale-only', days })}
+                >
+                  {copy.syncEnabled}
+                </button>
+              </>
+            )}
+            {fetching ? (
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => void send({ type: 'videos:cancel' })}
+              >
+                {copy.cancel}
+              </button>
+            ) : null}
+          </div>
+        </header>
 
         {tab === 'videos' ? (
-          <div className="toolbar">
-            <div className="chip-group" role="group" aria-label="Gün filtresi">
+          <div className="filter-band">
+            <div className="seg" role="group" aria-label={copy.dayFilterAria}>
               {DAY_OPTIONS.map((d) => (
                 <button
                   key={d}
                   type="button"
-                  className={`chip ${days === d ? 'active' : ''}`}
+                  className={`seg-btn ${days === d ? 'is-active' : ''}`}
+                  aria-pressed={days === d}
                   onClick={() => setDays(d)}
                 >
-                  {d}g
+                  {d === 0 ? copy.all : copy.dayShort(d)}
                 </button>
               ))}
             </div>
 
-            <div className="chip-group" role="group" aria-label="Sıralama">
+            <div className="seg" role="group" aria-label={copy.sortAria}>
               {(
                 [
-                  ['velocity', 'Hız'],
-                  ['views', 'İzlenme'],
-                  ['newest', 'Yeni'],
+                  ['velocity', copy.sortVelocity, copy.sortVelocityTitle],
+                  ['views', copy.sortViews, copy.sortViewsTitle],
+                  ['newest', copy.sortNewest, copy.sortNewestTitle],
                 ] as const
-              ).map(([id, label]) => (
+              ).map(([id, label, title]) => (
                 <button
                   key={id}
                   type="button"
-                  className={`chip ${sortMode === id ? 'active' : ''}`}
+                  className={`seg-btn ${sortMode === id ? 'is-active' : ''}`}
+                  aria-pressed={sortMode === id}
                   onClick={() => setSortMode(id)}
-                  title={
-                    id === 'velocity'
-                      ? 'İzlenme / saat — tutmaya başlayanlar'
-                      : id === 'views'
-                        ? 'Toplam izlenme'
-                        : 'En yeni önce'
-                  }
+                  title={title}
                 >
                   {label}
                 </button>
               ))}
             </div>
 
-            <div className="chip-group" role="group" aria-label="Min izlenme">
+            <div className="seg" role="group" aria-label={copy.minViewsAria}>
               {MIN_VIEWS_PRESETS.map((n) => (
                 <button
                   key={n}
                   type="button"
-                  className={`chip ${minViews === n ? 'active' : ''}`}
+                  className={`seg-btn ${minViews === n ? 'is-active' : ''}`}
+                  aria-pressed={minViews === n}
                   onClick={() => setMinViews(n)}
                 >
                   {minViewsLabel(n)}
@@ -427,7 +560,7 @@ export function App() {
 
             <input
               className="search"
-              placeholder="Video veya kanal ara…"
+              placeholder={copy.searchVideos}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -438,45 +571,14 @@ export function App() {
                 checked={!hideShorts}
                 onChange={(e) => setHideShorts(!e.target.checked)}
               />
-              Shorts
+              {copy.shorts}
             </label>
-
-            <button
-              className="btn btn-secondary"
-              type="button"
-              disabled={scanning}
-              onClick={() => {
-                setError('')
-                void send({ type: 'channels:scan' })
-              }}
-            >
-              {scanning ? 'Taranıyor…' : 'Abonelik tara'}
-            </button>
-
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={fetching || !meta?.enabledCount}
-              onClick={() => {
-                if (
-                  meta &&
-                  meta.enabledCount > 80 &&
-                  !confirm(`${meta.enabledCount} aktif kanal yenilenecek. Devam?`)
-                ) {
-                  return
-                }
-                setError('')
-                void send({ type: 'videos:fetch', force: true, days })
-              }}
-            >
-              {fetching ? 'Güncelleniyor…' : 'Yenile'}
-            </button>
           </div>
         ) : (
-          <div className="toolbar channels-toolbar">
+          <div className="filter-band">
             <input
               className="search"
-              placeholder="Kanal adı veya @handle ara…"
+              placeholder={copy.searchChannels}
               value={channelSearch}
               onChange={(e) => setChannelSearch(e.target.value)}
             />
@@ -486,281 +588,267 @@ export function App() {
                 checked={showErrorsOnly}
                 onChange={(e) => setShowErrorsOnly(e.target.checked)}
               />
-              Sadece hatalar
+              {copy.errorsOnly}
             </label>
             <button className="btn btn-secondary" type="button" onClick={() => setFiltered(true)}>
-              Görünenleri aç
+              {copy.enableVisible}
             </button>
             <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
-              Görünenleri kapat
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setAll(true)}>
-              Tümünü aç
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setAll(false)}>
-              Tümünü kapat
-            </button>
-            <button
-              className="btn btn-primary"
-              type="button"
-              disabled={fetching || !meta?.enabledCount}
-              onClick={() => void send({ type: 'videos:fetch', mode: 'stale-only', days })}
-            >
-              Aktifleri senkronla
+              {copy.disableVisible}
             </button>
           </div>
         )}
-      </header>
 
-      <div className="meta-bar">
-        <span className="stat-pill">
-          Aktif <strong>{meta?.enabledCount ?? 0}</strong> / {meta?.channelCount ?? 0}
-        </span>
-        <span className="stat-pill">
-          Video <strong>{videos.length}</strong>
-        </span>
-        {(meta?.errorCount || lastErrorCount) > 0 ? (
-          <span className="stat-pill warn">
-            Hata <strong>{meta?.errorCount ?? lastErrorCount}</strong>
+        <p className="status-line">
+          <span>
+            {copy.syncedPrefix}{' '}
+            <strong>
+              {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
+            </strong>
+            {' · '}
+            {copy.refreshHint}
           </span>
-        ) : null}
-        <span>
-          Cache <strong>1 sa</strong> · Senkron{' '}
-          <strong>
-            {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
-          </strong>
-        </span>
-        {fetching ? (
-          <button
-            className="btn btn-secondary"
-            type="button"
-            onClick={() => void send({ type: 'videos:cancel' })}
-          >
-            İptal
-          </button>
-        ) : null}
-      </div>
+          {(meta?.errorCount || lastErrorCount) > 0 ? (
+            <span className="status-warn">
+              {copy.errorsLabel} <strong>{meta?.errorCount ?? lastErrorCount}</strong>
+            </span>
+          ) : null}
+        </p>
 
-      {error ? <div className="banner error">{error}</div> : null}
-      {scanStatus ? <div className="banner">{scanStatus}</div> : null}
+        {error ? <div className="notice error">{error}</div> : null}
+        {scanStatus ? <div className="notice">{scanStatus}</div> : null}
 
-      {(banner || fetching || lastErrorCount > 0) && (
-        <div className={`banner ${fetching ? 'progress' : lastErrorCount > 0 ? 'error' : 'ok'}`}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div>
-              {banner ||
-                (lastErrorCount > 0
-                  ? `${lastErrorCount} kanalda hata — yeniden dene veya abonelik taramasını tekrarla`
-                  : '')}
-            </div>
-            {fetching && progress ? (
-              <div className="progress-track">
-                <div className="progress-fill" style={{ width: `${pct}%` }} />
+        {(banner || fetching || lastErrorCount > 0) && (
+          <div className={`notice ${fetching ? 'progress' : lastErrorCount > 0 ? 'error' : 'ok'}`}>
+            <div className="notice-body">
+              <div>
+                {banner || (lastErrorCount > 0 ? copy.errorsBanner(lastErrorCount) : '')}
               </div>
-            ) : null}
+              {fetching && progress ? (
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ transform: `scaleX(${pct / 100})` }}
+                  />
+                </div>
+              ) : null}
+            </div>
+            <div className="notice-actions">
+              {lastErrorCount > 0 && !fetching ? (
+                <button className="btn btn-primary" type="button" onClick={retryErrors}>
+                  {copy.retryErrors(lastErrorCount)}
+                </button>
+              ) : null}
+            </div>
           </div>
-          <div className="banner-actions">
-            {lastErrorCount > 0 && !fetching ? (
-              <button className="btn btn-primary" type="button" onClick={retryErrors}>
-                Hataları yeniden dene ({lastErrorCount})
-              </button>
-            ) : null}
-          </div>
-        </div>
-      )}
+        )}
 
-      {tab === 'videos' ? (
-        loading ? (
-          <div className="skeleton-grid">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="skeleton" />
-            ))}
-          </div>
-        ) : !meta?.channelCount ? (
-          <div className="empty">
-            <h2>Henüz abonelik yok</h2>
-            <p>
-              YouTube’da giriş yap → abonelikleri tara → Kanallar’dan istemediklerini kapat.
-              Videoda hover ile ✓ kutusunu boşaltarak da kanalı listeden çıkarabilirsin.
-            </p>
-            <button
-              className="btn btn-primary"
-              type="button"
-              onClick={() => void send({ type: 'channels:scan' })}
-            >
-              Abonelikleri tara
-            </button>
-          </div>
-        ) : !meta.enabledCount ? (
-          <div className="empty">
-            <h2>Aktif kanal seçilmedi</h2>
-            <p>Kanallar sekmesinden senkronlamak istediğin kanalları işaretle.</p>
-            <button className="btn btn-primary" type="button" onClick={() => setTab('channels')}>
-              Kanallara git
-            </button>
-          </div>
-        ) : videos.length === 0 ? (
-          <div className="empty">
-            <h2>Bu filtrede video yok</h2>
-            <p>
-              {fetching
-                ? 'Senkron sürüyor…'
-                : 'Gün aralığını genişlet, min izlenmeyi düşür veya “Hız / İzlenme” sıralamasını dene.'}
-            </p>
-          </div>
-        ) : (
-          <div className="grid">
-            {videos.map((v) => {
-              const vel = videoVelocity(v)
-              return (
-                <a
-                  key={v.videoId}
-                  className="card"
-                  href={`https://www.youtube.com/watch?v=${v.videoId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <div className="thumb-wrap">
-                    <VideoThumb videoId={v.videoId} src={v.thumbnailUrl} />
-                    <span className="badge">{formatViews(v.viewCount)}</span>
-                    {sortMode === 'velocity' ? (
-                      <span className="badge velocity" title="İzlenme / saat">
-                        {formatVelocity(vel)}
-                      </span>
-                    ) : null}
-                    {v.isShort ? <span className="badge short">Shorts</span> : null}
-                    {v.durationSeconds != null && v.durationSeconds > 0 ? (
-                      <span className="badge duration" title="Süre">
-                        {formatDuration(v.durationSeconds)}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="card-channel-check"
-                      title="Bu kanalı listeden ve senkrondan çıkar"
-                      aria-label={`${dedupeChannelName(v.channelName)} kanalını kapat`}
-                      onClick={(e) =>
-                        disableChannelFromVideo(
-                          v.channelId,
-                          dedupeChannelName(v.channelName),
-                          e,
-                        )
-                      }
-                    >
-                      <span className="check-box" aria-hidden>
-                        ✓
-                      </span>
-                    </button>
-                  </div>
-                  <div className="card-body">
-                    <h3 className="card-title">{v.title}</h3>
-                    <div className="card-channel">{dedupeChannelName(v.channelName)}</div>
-                    <div className="card-meta">
-                      {formatRelativeTime(v.publishedAt)}
-                      {sortMode === 'velocity' ? ` · ${formatVelocity(vel)}` : ''}
-                    </div>
-                  </div>
-                </a>
-              )
-            })}
-          </div>
-        )
-      ) : (
-        <div className="channels-panel">
-          <div className="meta-bar">
-            <span>
-              Listelenen <strong>{filteredChannels.length}</strong> · açık{' '}
-              <strong>{enabledInView}</strong>
-            </span>
-            <span className="stat-pill">
-              Kapalı kanallar senkronlanmaz ve videolarda görünmez
-            </span>
-          </div>
-
-          {!channels.length ? (
+        {tab === 'videos' ? (
+          loading ? (
+            <div className="skeleton-grid">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="skeleton" />
+              ))}
+            </div>
+          ) : !meta?.channelCount ? (
             <div className="empty">
-              <h2>Kanal listesi boş</h2>
-              <p>Önce abonelik taraması yap. Handle hataları için taramayı yenile.</p>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => void send({ type: 'channels:scan' })}
-              >
-                Tara
+              <h2>{copy.emptyNoSubsTitle}</h2>
+              <p>{copy.emptyNoSubsBody}</p>
+              <button className="btn btn-primary" type="button" onClick={requestScan}>
+                {copy.scanSubscriptions}
               </button>
             </div>
-          ) : filteredChannels.length === 0 ? (
+          ) : !meta.enabledCount ? (
             <div className="empty">
-              <h2>Sonuç yok</h2>
-              <p>Arama / “Sadece hatalar” filtresini gevşet.</p>
+              <h2>{copy.emptyNoEnabledTitle}</h2>
+              <p>{copy.emptyNoEnabledBody}</p>
+              <button className="btn btn-primary" type="button" onClick={() => setTab('channels')}>
+                {copy.goToChannels}
+              </button>
+            </div>
+          ) : videos.length === 0 ? (
+            <div className="empty">
+              <h2>{copy.emptyNoVideosTitle}</h2>
+              <p>
+                {fetching
+                  ? copy.emptySyncing
+                  : storedCount > 0
+                    ? copy.emptyHasStored(storedCount, emptyExtra)
+                    : copy.emptyNoStored}
+              </p>
+              {!fetching ? (
+                <div className="empty-actions">
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={() => {
+                      setDays(0)
+                      setMinViews(0)
+                      setSearch('')
+                    }}
+                  >
+                    {copy.showAllStored}
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    type="button"
+                    disabled={!meta?.enabledCount}
+                    onClick={requestRefresh}
+                  >
+                    {copy.refresh}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
-            <div className="channel-list">
-              {filteredChannels.map((c) => {
-                const st = statusLabel(c)
-                const secondary = channelSecondaryLabel(c)
-                const openUrl =
-                  c.handle
-                    ? `https://www.youtube.com/${c.handle}`
-                    : c.url || `https://www.youtube.com/channel/${c.channelId}`
+            <div className="catalogue">
+              {videos.map((v) => {
+                const vel = videoVelocity(v)
                 return (
-                  <div
-                    key={c.channelId}
-                    className={`channel-row ${c.enabled ? '' : 'off'} ${c.feedStatus === 'error' ? 'has-error' : ''}`}
+                  <a
+                    key={v.videoId}
+                    className="item"
+                    href={`https://www.youtube.com/watch?v=${v.videoId}`}
+                    target="_blank"
+                    rel="noreferrer"
                   >
-                    <input
-                      type="checkbox"
-                      checked={c.enabled}
-                      onChange={() => toggleChannel(c)}
-                      aria-label={`${c.name} aktif`}
-                    />
-                    <a
-                      className="channel-avatar-link"
-                      href={openUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="YouTube’da aç"
-                    >
-                      {c.avatarUrl ? (
-                        <img
-                          className="channel-avatar"
-                          src={c.avatarUrl}
-                          alt=""
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            ;(e.target as HTMLImageElement).style.display = 'none'
-                            const sib = (e.target as HTMLImageElement).nextElementSibling
-                            if (sib) (sib as HTMLElement).style.display = 'grid'
-                          }}
-                        />
+                    <div className="item-media">
+                      <VideoThumb videoId={v.videoId} src={v.thumbnailUrl} />
+                      {v.isShort ? <span className="mark short">{copy.shorts}</span> : null}
+                      {v.durationSeconds != null && v.durationSeconds > 0 ? (
+                        <span className="mark duration" title={copy.duration}>
+                          {formatDuration(v.durationSeconds)}
+                        </span>
                       ) : null}
-                      <div
-                        className="channel-avatar placeholder"
-                        style={{ display: c.avatarUrl ? 'none' : 'grid' }}
+                      <button
+                        type="button"
+                        className="item-drop"
+                        title={copy.excludeChannelTitle}
+                        aria-label={copy.excludeChannelAria(dedupeChannelName(v.channelName))}
+                        onClick={(e) =>
+                          disableChannelFromVideo(
+                            v.channelId,
+                            dedupeChannelName(v.channelName),
+                            e,
+                          )
+                        }
                       >
-                        {avatarLetter(c.name)}
-                      </div>
-                    </a>
-                    <div className="channel-info" style={{ minWidth: 0 }}>
-                      <a className="channel-name" href={openUrl} target="_blank" rel="noreferrer">
-                        {c.name}
-                      </a>
-                      <div className="channel-sub">{secondary}</div>
-                      {c.feedStatus === 'error' && c.feedError ? (
-                        <div className="channel-error" title={c.feedError}>
-                          {c.feedError}
-                        </div>
-                      ) : null}
+                        <span className="check-box" aria-hidden>
+                          ✓
+                        </span>
+                      </button>
                     </div>
-                    <span className={`channel-status ${st.cls}`}>{st.text}</span>
-                  </div>
+                    <div className="item-body">
+                      <h3 className="item-title">{v.title}</h3>
+                      <div className="item-channel">{dedupeChannelName(v.channelName)}</div>
+                      <div className="item-price">
+                        {formatViews(v.viewCount)}
+                        {sortMode === 'velocity' ? (
+                          <>
+                            {' · '}
+                            <span className="heat" title={copy.viewsPerHour}>
+                              {formatVelocity(vel)}
+                            </span>
+                          </>
+                        ) : null}
+                        {' · '}
+                        {formatRelativeTime(v.publishedAt)}
+                      </div>
+                    </div>
+                  </a>
                 )
               })}
             </div>
-          )}
-        </div>
-      )}
+          )
+        ) : (
+          <div className="channel-sheet">
+            <p className="status-line">
+              <span>{copy.listedChannels(filteredChannels.length, enabledInView)}</span>
+              <span>{copy.disabledNotSynced}</span>
+            </p>
+
+            {!channels.length ? (
+              <div className="empty">
+                <h2>{copy.emptyChannelsTitle}</h2>
+                <p>{copy.emptyChannelsBody}</p>
+                <button className="btn btn-primary" type="button" onClick={requestScan}>
+                  {copy.scan}
+                </button>
+              </div>
+            ) : filteredChannels.length === 0 ? (
+              <div className="empty">
+                <h2>{copy.emptyNoResultsTitle}</h2>
+                <p>{copy.emptyNoResultsBody}</p>
+              </div>
+            ) : (
+              <div className="channel-list">
+                {filteredChannels.map((c) => {
+                  const st = statusLabel(c)
+                  const secondary = channelSecondaryLabel(c)
+                  const openUrl = c.handle
+                    ? `https://www.youtube.com/${c.handle}`
+                    : c.url || `https://www.youtube.com/channel/${c.channelId}`
+                  return (
+                    <div
+                      key={c.channelId}
+                      className={`channel-row ${c.enabled ? '' : 'off'} ${c.feedStatus === 'error' ? 'has-error' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={c.enabled}
+                        onChange={() => toggleChannel(c)}
+                        aria-label={copy.channelEnabledAria(c.name)}
+                      />
+                      <a
+                        className="channel-avatar-link"
+                        href={openUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={copy.openOnYoutube}
+                      >
+                        {c.avatarUrl ? (
+                          <img
+                            className="channel-avatar"
+                            src={c.avatarUrl}
+                            alt=""
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              ;(e.target as HTMLImageElement).style.display = 'none'
+                              const sib = (e.target as HTMLImageElement).nextElementSibling
+                              if (sib) (sib as HTMLElement).style.display = 'grid'
+                            }}
+                          />
+                        ) : null}
+                        <div
+                          className="channel-avatar placeholder"
+                          style={{ display: c.avatarUrl ? 'none' : 'grid' }}
+                        >
+                          {avatarLetter(c.name)}
+                        </div>
+                      </a>
+                      <div className="channel-info">
+                        <a className="channel-name" href={openUrl} target="_blank" rel="noreferrer">
+                          {c.name}
+                        </a>
+                        <div className="channel-sub">{secondary}</div>
+                        {c.feedStatus === 'error' && c.feedError ? (
+                          <div className="channel-error" title={c.feedError}>
+                            {c.feedError}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span className={`channel-status ${st.cls}`}>{st.text}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        <footer className="colophon">{copy.colophon}</footer>
+      </div>
 
       {excludeConfirm ? (
         <div
@@ -776,20 +864,18 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <p id="exclude-confirm-title" className="confirm-title">
-              {excludeConfirm.kind === 'one'
-                ? 'Bu kanalı hariç tutmak istediğine emin misin?'
-                : 'Bu kanalları hariç tutmak istediğine emin misin?'}
+              {excludeConfirm.kind === 'one' ? copy.excludeOneTitle : copy.excludeBulkTitle}
             </p>
             <p className="confirm-body">
               {excludeConfirm.kind === 'one' ? (
                 <>
-                  <strong>{excludeConfirm.name}</strong> listeden ve senkrondan çıkarılacak.
-                  İstediğin zaman Kanallar sekmesinden tekrar açabilirsin.
+                  <strong>{excludeConfirm.name}</strong>
+                  {copy.excludeOneBody}
                 </>
               ) : (
                 <>
-                  <strong>{excludeConfirm.label}</strong> kapatılacak; videoları listede
-                  görünmez ve senkronlanmaz.
+                  <strong>{excludeConfirm.label}</strong>
+                  {copy.excludeBulkBody}
                 </>
               )}
             </p>
@@ -799,10 +885,49 @@ export function App() {
                 className="btn btn-secondary"
                 onClick={() => setExcludeConfirm(null)}
               >
-                Vazgeç
+                {copy.dismiss}
               </button>
               <button type="button" className="btn btn-primary" onClick={() => void confirmExclude()}>
-                Hariç tut
+                {copy.exclude}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {actionConfirm ? (
+        <div
+          className="confirm-backdrop"
+          role="presentation"
+          onClick={() => setActionConfirm(null)}
+        >
+          <div
+            className="confirm-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="action-confirm-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p id="action-confirm-title" className="confirm-title">
+              {actionConfirm === 'scan' ? copy.confirmScanTitle : copy.confirmRefreshTitle}
+            </p>
+            <p className="confirm-body">
+              {actionConfirm === 'scan' ? (
+                copy.confirmScanBody
+              ) : (
+                copy.confirmRefreshBody(meta?.enabledCount ?? 0)
+              )}
+            </p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setActionConfirm(null)}
+              >
+                {copy.dismiss}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={confirmAction}>
+                {actionConfirm === 'scan' ? copy.confirmScan : copy.confirmRefresh}
               </button>
             </div>
           </div>

@@ -1,0 +1,24 @@
+# ContentScout
+
+> Chrome extension that ranks recent uploads from your YouTube subscriptions by view count and view velocity. English is the default language. Turkish is available in the UI. No user API key. All data stays in the browser.
+
+ContentScout is a Manifest V3 extension for people with large subscription lists. It scans `youtube.com/feed/channels`, then pulls recent uploads with YouTube Innertube browse (RSS as a fallback). You filter 1 / 3 / 5 / 7 days, hide Shorts by default, and sort by pace (views per hour), total views, or newest.
+
+It is not a YouTube Data API client and it is not a hosted SaaS product. There is no first-party backend.
+
+## Facts
+
+- Product: ContentScout
+- Repo: https://github.com/ruwiss/youtube_content_scout
+- Default locale: English (`en`). Also: Turkish (`tr`)
+- Storage: IndexedDB for channels and videos. `chrome.storage.local` for locale only
+- Network: `youtube.com` only
+- Auth: the signed-in YouTube session in Chrome. No Google Cloud project
+- License: MIT
+- Typical load: hundreds of channels, about 14 parallel workers, backoff on HTTP 429
+
+## Files
+
+- [README](README.md): install, use, FAQ
+- [Privacy](PRIVACY.md): what is stored and what is requested
+- [License](LICENSE): MIT

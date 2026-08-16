@@ -1,52 +1,85 @@
-/* Hallmark · macrostructure: Workbench · genre: atmospheric · theme: Midnight
- * tone: technical · audience: power YouTube users · use: pick hot videos from filtered subs
- * nav: N1b workbench tabs · enrichment: none · pre-emit: P4 H4 E4 S4 R4 V4
+/* Hallmark · genre: atmospheric · macrostructure: Catalogue · theme: Aurora
+ * tone: cinematic · audience: power YouTube users · use: pick hot videos from filtered subs
+ * nav: N3 side-rail · footer: Ft2 · enrichment: none · design-system: design.md · designed-as-app
+ * F6 knobs: ratio=16/9 · density=4-up · price=under-name · action=exclude
+ * pre-emit critique: P5 H5 E4 S5 R5 V5 · contrast: pass (40–41)
+ * nav/footer slop: pass (42–45) · honest: pass (46) · chrome: pass (47)
+ * tokens: pass (48) · responsive: pass (49) · mobile: pass (34, 49, 50–57)
  */
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap');
+@import url('https://api.fontshare.com/v2/css?f[]=sentient@400,500,700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap');
 
 :root {
-  --color-paper: oklch(14% 0.02 260);
-  --color-paper-2: oklch(18% 0.022 260);
-  --color-paper-3: oklch(22% 0.024 260);
-  --color-ink: oklch(94% 0.01 260);
-  --color-ink-muted: oklch(68% 0.02 260);
-  --color-ink-faint: oklch(52% 0.02 260);
-  --color-line: oklch(28% 0.02 260);
-  --color-accent: oklch(68% 0.19 35);
-  --color-accent-2: oklch(72% 0.14 55);
-  --color-focus: oklch(72% 0.12 230);
-  --color-ok: oklch(72% 0.14 155);
-  --color-danger: oklch(68% 0.17 25);
-  --color-warn: oklch(78% 0.14 85);
+  --color-paper: oklch(12% 0.022 200);
+  --color-paper-2: oklch(16% 0.024 200);
+  --color-paper-3: oklch(20% 0.026 200);
+  --color-ink: oklch(94% 0.012 200);
+  --color-ink-2: oklch(78% 0.018 200);
+  --color-ink-muted: oklch(72% 0.016 200);
+  --color-ink-faint: oklch(56% 0.016 200);
+  --color-line: oklch(28% 0.022 200);
+  --color-rule-2: oklch(36% 0.024 200);
+  --color-accent: oklch(78% 0.11 195);
+  --color-accent-ink: oklch(16% 0.03 200);
+  --color-accent-2: oklch(72% 0.09 210);
+  --color-focus: oklch(80% 0.12 195);
+  --color-ok: oklch(78% 0.11 165);
+  --color-danger: oklch(78% 0.14 25);
+  --color-warn: oklch(82% 0.12 85);
+  --color-bloom-1: oklch(70% 0.12 195 / 0.16);
+  --color-bloom-2: oklch(58% 0.08 210 / 0.12);
+  --color-scrim: oklch(8% 0.02 200 / 0.62);
+  --color-thumb: oklch(10% 0.02 200);
+  --color-overlay: oklch(10% 0.02 200 / 0.78);
+  --color-check-idle: oklch(94% 0.012 200 / 0.55);
 
-  --font-display: 'IBM Plex Sans', system-ui, sans-serif;
-  --font-body: 'IBM Plex Sans', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-display: 'Sentient', 'Newsreader', ui-serif, Georgia, serif;
+  --font-body: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-outlier: 'Geist Mono', ui-monospace, monospace;
+  --font-mono: var(--font-outlier);
 
-  --space-2xs: 4px;
-  --space-xs: 8px;
-  --space-sm: 12px;
-  --space-md: 16px;
-  --space-lg: 24px;
-  --space-xl: 32px;
-  --space-2xl: 48px;
+  --space-3xs: 0.25rem;
+  --space-2xs: 0.5rem;
+  --space-xs: 0.75rem;
+  --space-sm: 1rem;
+  --space-md: 1.5rem;
+  --space-lg: 2rem;
+  --space-xl: 3rem;
+  --space-2xl: 4.5rem;
+  --space-3xl: 7rem;
 
   --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-md: 0.9375rem;
-  --text-lg: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
   --text-xl: 1.375rem;
   --text-2xl: 1.75rem;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-pill: 999px;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-pill: 0;
+  --radius-card: 0;
+  --radius-input: 0;
 
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms;
   --dur-fast: 120ms;
-  --dur-med: 200ms;
+  --dur-short: 220ms;
+  --dur-med: 220ms;
+  --dur-long: 420ms;
 
-  --shadow: 0 18px 50px oklch(0% 0 0 / 0.35);
+  --shadow: none;
   --rule: 1px solid var(--color-line);
+  --rule-hair: 1px;
+  --control-h: 2.75rem;
+  --rail-w: 7.5rem;
+  --banner-height: 3.5rem;
+  --z-base: 1;
+  --z-raised: 10;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
 }

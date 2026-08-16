@@ -1,5 +1,17 @@
 node_modules
 dist
 .DS_Store
+Thumbs.db
 *.log
 .vite
+.env
+.env.*
+*.local
+*.pem
+*.crx
+*.zip
+.idea
+.vscode
+*.tsbuildinfo
+.cache
+coverage

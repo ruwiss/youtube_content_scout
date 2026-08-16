@@ -1,11 +1,12 @@
 import type { AppSettings, DayWindow } from './types'
 
-export const APP_NAME = 'YouTube Hot Subs'
+export const APP_NAME = 'ContentScout'
 
 export const URLS = {
   channelsFeed: 'https://www.youtube.com/feed/channels',
   youtubeOrigin: 'https://www.youtube.com',
   innertubeBrowse: 'https://www.youtube.com/youtubei/v1/browse',
+  innertubePlayer: 'https://www.youtube.com/youtubei/v1/player',
 } as const
 
 /** YouTube web client public key (not a user Google Cloud key). */
@@ -14,16 +15,20 @@ export const INNERTUBE_API_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'
 /** Fallback WEB client version; live version is scraped when possible. */
 export const INNERTUBE_CLIENT_VERSION = '2.20250320.01.00'
 
-export const DAY_OPTIONS: DayWindow[] = [1, 3, 5, 7]
+export const DAY_OPTIONS: DayWindow[] = [1, 3, 5, 7, 0]
 
-export const MIN_FEED_TTL_MS = 60 * 60 * 1000 // 1 hour floor
+/** 0 = never expire; dashboard always shows IndexedDB until the user hits Refresh. */
+export const MIN_FEED_TTL_MS = 0
+
+/** How far back a channel fetch collects. UI filter is independent. */
+export const FETCH_WINDOW_DAYS = 14
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  defaultDays: 3,
+  defaultDays: 7,
   hideShorts: true,
   /** Tuned for ~500–800 channels: high throughput, adaptive backoff on 429. */
   concurrency: 14,
-  feedTtlMs: MIN_FEED_TTL_MS, // 1 hour
+  feedTtlMs: 0,
   channelScanTtlMs: 7 * 24 * 60 * 60 * 1000,
   /** Rising content first (views / hour) */
   sortMode: 'velocity',

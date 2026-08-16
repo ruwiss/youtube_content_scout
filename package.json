@@ -1,9 +1,17 @@
 {
-  "name": "yt-hot-subs",
+  "name": "youtube-content-scout",
   "version": "1.0.0",
   "private": true,
-  "description": "Abone olduğun kanalların son 1–7 günde en çok izlenen videoları — API key yok",
+  "description": "Chrome extension that ranks recent YouTube subscription uploads by views and velocity. No API key.",
   "type": "module",
+  "homepage": "https://github.com/ruwiss/youtube_content_scout",
+  "bugs": {
+    "url": "https://github.com/ruwiss/youtube_content_scout/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ruwiss/youtube_content_scout.git"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -14,11 +22,12 @@
   "keywords": [
     "youtube",
     "chrome-extension",
-    "subscriptions"
+    "youtube-subscriptions",
+    "content-discovery",
+    "youtube-analytics",
+    "manifest-v3"
   ],
-  "author": "",
   "license": "MIT",
-  "packageManager": "pnpm@10.33.0",
   "dependencies": {
     "dexie": "^4.4.4",
     "react": "^19.2.8",

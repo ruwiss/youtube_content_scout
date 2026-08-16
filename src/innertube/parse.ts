@@ -1,4 +1,12 @@
-import { parseDurationToSeconds, parseRelativeDate, parseViewCount } from '../shared/parse-helpers'
+import {
+  isCompactCountText,
+  parseDurationToSeconds,
+  parseRelativeDate,
+  parseViewCount,
+  pickPublishedAt,
+  SHORT_MAX_SECONDS,
+  titleLooksLikeShort,
+} from '../shared/parse-helpers'
 
 export interface ParsedVideoItem {
   videoId: string
@@ -11,43 +19,86 @@ export interface ParsedVideoItem {
   durationSeconds: number | null
 }
 
-function extractDurationSeconds(root: unknown): number | null {
+function takeDuration(text: string | undefined | null): number | null {
+  const d = parseDurationToSeconds(text)
+  return d != null && d > 0 && d < 24 * 3600 ? d : null
+}
+
+function overlayDuration(root: unknown): number | null {
   let found: number | null = null
   walk(root, (node) => {
     if (found != null) return
-    // Classic lengthText
-    if (node.lengthText) {
-      const t = textRuns(node.lengthText)
-      const d = parseDurationToSeconds(t)
-      if (d != null && d > 0) {
+    const overlay = node.thumbnailBottomOverlayViewModel as
+      | { badges?: Array<{ thumbnailBadgeViewModel?: { text?: unknown } }> }
+      | undefined
+    if (!overlay?.badges) return
+    for (const b of overlay.badges) {
+      const badge = b.thumbnailBadgeViewModel
+      if (!badge) continue
+      const raw = typeof badge.text === 'string' ? badge.text : textRuns(badge.text)
+      const d = takeDuration(raw)
+      if (d != null) {
         found = d
         return
       }
     }
-    // Thumbnail time overlay
+  })
+  return found
+}
+
+function extractDurationSeconds(root: unknown): number | null {
+  const fromOverlay = overlayDuration(root)
+  if (fromOverlay != null) return fromOverlay
+
+  let found: number | null = null
+  walk(root, (node) => {
+    if (found != null) return
+    if (node.lengthText) {
+      const d = takeDuration(textRuns(node.lengthText)) ?? takeDuration(accessibilityLabel(node.lengthText))
+      if (d != null) {
+        found = d
+        return
+      }
+    }
     if (node.thumbnailOverlayTimeStatusRenderer) {
       const ov = node.thumbnailOverlayTimeStatusRenderer as Record<string, unknown>
-      const t = textRuns(ov.text)
-      const d = parseDurationToSeconds(t)
-      if (d != null && d > 0) {
+      const d = takeDuration(textRuns(ov.text)) ?? takeDuration(accessibilityLabel(ov))
+      if (d != null) {
         found = d
         return
       }
     }
-    // lengthInSeconds field
-    if (typeof node.lengthInSeconds === 'string' || typeof node.lengthInSeconds === 'number') {
-      const n = Number(node.lengthInSeconds)
-      if (Number.isFinite(n) && n > 0) {
-        found = Math.floor(n)
+    if (node.thumbnailBadgeViewModel && typeof node.thumbnailBadgeViewModel === 'object') {
+      const badge = node.thumbnailBadgeViewModel as Record<string, unknown>
+      const a11y =
+        ((badge.rendererContext as { accessibilityContext?: { label?: string } } | undefined)
+          ?.accessibilityContext?.label)
+      const d =
+        takeDuration(typeof badge.text === 'string' ? badge.text : textRuns(badge.text)) ||
+        takeDuration(textRuns(badge.badgeText)) ||
+        takeDuration(accessibilityLabel(badge)) ||
+        takeDuration(a11y)
+      if (d != null) {
+        found = d
         return
       }
     }
-    // ISO 8601 approximate in some payloads
-    if (typeof node.lengthSeconds === 'string' || typeof node.lengthSeconds === 'number') {
-      const n = Number(node.lengthSeconds)
-      if (Number.isFinite(n) && n > 0) {
-        found = Math.floor(n)
+    for (const key of ['lengthInSeconds', 'lengthSeconds', 'lengthInSecondsText'] as const) {
+      if (typeof node[key] === 'string' || typeof node[key] === 'number') {
+        const n = Number(node[key])
+        if (Number.isFinite(n) && n > 0 && n < 24 * 3600) {
+          found = Math.floor(n)
+          return
+        }
       }
+    }
+    const asText =
+      (typeof node.text === 'string' ? node.text : textRuns(node.text)) ||
+      (typeof node.content === 'string' ? node.content : '') ||
+      (typeof node.badgeText === 'string' ? node.badgeText : textRuns(node.badgeText))
+    if (asText && /^\d{1,2}:\d{2}(:\d{2})?$/.test(asText.trim())) {
+      const d = takeDuration(asText)
+      if (d != null) found = d
     }
   })
   return found
@@ -79,6 +130,15 @@ function pickThumb(thumbs: unknown): string {
   return String((sorted[0] as { url?: string }).url ?? '')
 }
 
+function accessibilityLabel(node: unknown): string {
+  if (!node || typeof node !== 'object') return ''
+  const n = node as Record<string, unknown>
+  const a11y =
+    (n.accessibility as { accessibilityData?: { label?: string } } | undefined)?.accessibilityData
+      ?.label || (n.accessibilityData as { label?: string } | undefined)?.label
+  return typeof a11y === 'string' ? a11y : ''
+}
+
 function textRuns(node: unknown): string {
   if (!node || typeof node !== 'object') return ''
   const n = node as Record<string, unknown>
@@ -88,7 +148,58 @@ function textRuns(node: unknown): string {
   }
   if (typeof n.label === 'string') return n.label
   if (typeof n.content === 'string') return n.content
-  return ''
+  return accessibilityLabel(n)
+}
+
+function looksLikeDateText(text: string): boolean {
+  return /ago|önce|yesterday|today|dün|bugün|bugun|just now|streamed|premiered|published|uploaded|posted|20\d{2}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|oca|şub|subat|nis|mayıs|haz|tem|ağu|eyl|eki|kas|ara/i.test(
+    text,
+  )
+}
+
+function thumbsAreVertical(thumbs: unknown[]): boolean {
+  return thumbs.some((t) => {
+    if (!t || typeof t !== 'object') return false
+    const w = Number((t as { width?: number }).width)
+    const h = Number((t as { height?: number }).height)
+    return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > w * 1.15
+  })
+}
+
+function detectIsShort(
+  root: unknown,
+  duration: number | null,
+  extra = '',
+  title = '',
+): boolean {
+  if (titleLooksLikeShort(title)) return true
+  if (duration != null && duration > 0 && duration <= SHORT_MAX_SECONDS) return true
+  const blob = `${extra} ${JSON.stringify(root)}`
+  return (
+    /\/shorts\//i.test(blob) ||
+    /reelWatchEndpoint/i.test(blob) ||
+    /LOCKUP_CONTENT_TYPE_SHORT/i.test(blob) ||
+    /shortsLockupViewModel/i.test(blob) ||
+    /"contentType"\s*:\s*"SHORT/i.test(blob) ||
+    /THUMBNAIL_OVERLAY_BADGE_STYLE_SHORTS/i.test(blob) ||
+    /BADGE_STYLE_TYPE_SHORTS/i.test(blob)
+  )
+}
+
+function collectDateFieldTexts(root: unknown): string[] {
+  const out: string[] = []
+  walk(root, (node) => {
+    if (node.publishedTimeText) {
+      out.push(textRuns(node.publishedTimeText), accessibilityLabel(node.publishedTimeText))
+    }
+    if (node.dateText) {
+      out.push(textRuns(node.dateText), accessibilityLabel(node.dateText))
+    }
+    if (typeof node.publishDate === 'string') out.push(node.publishDate)
+    if (typeof node.publishedTime === 'string') out.push(node.publishedTime)
+    if (typeof node.publishedAt === 'string') out.push(node.publishedAt)
+  })
+  return out.filter(Boolean)
 }
 
 function extractFromVideoRenderer(vr: Record<string, unknown>, now: number): ParsedVideoItem | null {
@@ -99,9 +210,18 @@ function extractFromVideoRenderer(vr: Record<string, unknown>, now: number): Par
   const viewText =
     textRuns(vr.viewCountText) ||
     textRuns(vr.shortViewCountText) ||
-    textRuns((vr.viewCountText as { accessibility?: { accessibilityData?: { label?: string } } })?.accessibility?.accessibilityData?.label)
+    accessibilityLabel(vr.viewCountText) ||
+    accessibilityLabel(vr.shortViewCountText)
 
-  let publishedAt = parseRelativeDate(textRuns(vr.publishedTimeText), now)
+  const publishedAt = pickPublishedAt(
+    [
+      textRuns(vr.publishedTimeText),
+      accessibilityLabel(vr.publishedTimeText),
+      textRuns(vr.dateText),
+      typeof vr.publishDate === 'string' ? vr.publishDate : '',
+    ],
+    now,
+  )
   const lengthText = textRuns(vr.lengthText)
   const duration =
     parseDurationToSeconds(lengthText) ?? extractDurationSeconds(vr)
@@ -109,10 +229,7 @@ function extractFromVideoRenderer(vr: Record<string, unknown>, now: number): Par
   const nav = vr.navigationEndpoint as Record<string, unknown> | undefined
   const webCmd = nav?.commandMetadata as { webCommandMetadata?: { url?: string } } | undefined
   const url = webCmd?.webCommandMetadata?.url ?? ''
-  const isShort =
-    url.includes('/shorts/') ||
-    Boolean((nav as { reelWatchEndpoint?: unknown })?.reelWatchEndpoint) ||
-    (duration !== null && duration > 0 && duration <= 60 && !url.includes('/watch'))
+  const isShort = detectIsShort(vr, duration, url, title)
 
   const thumbs =
     (vr.thumbnail as { thumbnails?: unknown })?.thumbnails ??
@@ -150,7 +267,7 @@ function extractFromLockup(lockup: Record<string, unknown>, now: number): Parsed
 
   // metadata rows often hold views + published
   let viewCount = 0
-  let publishedAt: number | null = null
+  const dateCandidates: string[] = collectDateFieldTexts(lockup)
   const rows =
     (lockupMeta?.metadata as { contentMetadataViewModel?: { metadataRows?: unknown[] } })
       ?.contentMetadataViewModel?.metadataRows ??
@@ -167,34 +284,28 @@ function extractFromLockup(lockup: Record<string, unknown>, now: number): Parsed
   })
 
   for (const t of rowTexts) {
-    if (/view|görüntüleme|izlenme/i.test(t)) viewCount = Math.max(viewCount, parseViewCount(t))
-    if (/ago/i.test(t) || /önce/i.test(t)) {
-      const d = parseRelativeDate(t, now)
-      if (d) publishedAt = d
+    if (/view|görüntüleme|izlenme/i.test(t) || isCompactCountText(t)) {
+      viewCount = Math.max(viewCount, parseViewCount(t))
     }
+    if (looksLikeDateText(t)) dateCandidates.push(t)
   }
 
-  // Also scan accessibility labels
+  // Accessibility labels: relative phrases only (titles often contain years)
   walk(lockup, (node) => {
-    const label =
-      (node.accessibility as { accessibilityData?: { label?: string } })?.accessibilityData?.label ||
-      (node.accessibilityData as { label?: string })?.label
+    const label = accessibilityLabel(node)
     if (typeof label === 'string' && label.length < 300) {
-      if (/view/i.test(label)) viewCount = Math.max(viewCount, parseViewCount(label))
-      if (/ago/i.test(label)) {
-        const d = parseRelativeDate(label, now)
-        if (d) publishedAt = d
+      if (/view|görüntüleme|izlenme/i.test(label) || isCompactCountText(label)) {
+        viewCount = Math.max(viewCount, parseViewCount(label))
       }
+      const rel = parseRelativeDate(label, now, { allowAbsolute: false })
+      if (rel != null) dateCandidates.unshift(label)
     }
   })
 
-  const durationSeconds = extractDurationSeconds(lockup)
+  const publishedAt = pickPublishedAt(dateCandidates, now)
 
-  const isShort =
-    contentType.includes('SHORT') ||
-    JSON.stringify(lockup.rendererContext ?? {}).includes('shorts') ||
-    JSON.stringify(lockup.onTap ?? {}).includes('/shorts/') ||
-    (durationSeconds != null && durationSeconds > 0 && durationSeconds <= 60)
+  const durationSeconds = extractDurationSeconds(lockup)
+  const tapBlob = JSON.stringify(lockup.onTap ?? {})
 
   const thumbs: unknown[] = []
   walk(lockup, (node) => {
@@ -205,6 +316,11 @@ function extractFromLockup(lockup: Record<string, unknown>, now: number): Parsed
     }
     if (Array.isArray(node.thumbnails)) thumbs.push(...node.thumbnails)
   })
+
+  const isShort =
+    contentType.includes('SHORT') ||
+    thumbsAreVertical(thumbs) ||
+    detectIsShort(lockup, durationSeconds, tapBlob, title)
 
   return {
     videoId: contentId,
@@ -271,6 +387,29 @@ export function extractVideosFromBrowseData(data: unknown, now = Date.now()): Pa
       if (item && !seen.has(item.videoId)) {
         seen.add(item.videoId)
         out.push(item)
+      }
+    }
+    if (node.shortsLockupViewModel && typeof node.shortsLockupViewModel === 'object') {
+      const sl = node.shortsLockupViewModel as Record<string, unknown>
+      const blob = JSON.stringify(sl)
+      const id =
+        blob.match(/\/shorts\/([\w-]{11})/)?.[1] ||
+        blob.match(/"videoId":"([\w-]{11})"/)?.[1]
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        const title =
+          textRuns(sl.overlayMetadata) ||
+          textRuns((sl.headline as Record<string, unknown> | undefined) ?? {}) ||
+          id
+        out.push({
+          videoId: id,
+          title,
+          publishedAt: pickPublishedAt([blob], now),
+          viewCount: 0,
+          thumbnailUrl: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+          isShort: true,
+          durationSeconds: extractDurationSeconds(sl),
+        })
       }
     }
     if (node.richItemRenderer && typeof node.richItemRenderer === 'object') {

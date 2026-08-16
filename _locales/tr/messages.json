@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "ContentScout",
+    "description": "Eklenti adı"
+  },
+  "extDescription": {
+    "message": "YouTube aboneliklerindeki son yüklemeleri izlenme ve hıza göre sıralar. API anahtarı gerekmez.",
+    "description": "Chrome Web Mağazası ve eklentiler sayfası açıklaması"
+  }
+}

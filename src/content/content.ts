@@ -1,5 +1,6 @@
 import type { ExtensionMessage } from '../shared/messages'
 import { KEEPALIVE_PORT } from '../shared/constants'
+import { hydrateLocale, t } from '../shared/i18n'
 import { runExtraction } from './extract-channels'
 
 let extractRunning = false
@@ -17,6 +18,7 @@ async function handleExtract(): Promise<void> {
   if (extractRunning) return
   extractRunning = true
   abort = new AbortController()
+  await hydrateLocale()
   const port = chrome.runtime.connect({ name: KEEPALIVE_PORT })
 
   try {
@@ -32,7 +34,7 @@ async function handleExtract(): Promise<void> {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     if ((e as Error)?.name === 'AbortError') {
-      send({ type: 'extract:error', message: 'Tarama iptal edildi.' })
+      send({ type: 'extract:error', message: t().scanCancelled })
     } else {
       send({ type: 'extract:error', message })
     }

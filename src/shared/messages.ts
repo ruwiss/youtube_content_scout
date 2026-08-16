@@ -49,6 +49,10 @@ export type ExtensionMessage =
   | { type: 'videos:complete'; videos: Video[]; fromCache: boolean; progress: FetchProgress }
   | { type: 'videos:error'; message: string }
   | { type: 'videos:cancel' }
+  | { type: 'videos:repairDates' }
+  | { type: 'videos:datesRepaired'; updated: number }
+  | { type: 'videos:hydrateDurations'; videoIds: string[] }
+  | { type: 'videos:durationsUpdated'; updated: number }
   | {
       type: 'videos:query'
       days: DayWindow
@@ -58,7 +62,15 @@ export type ExtensionMessage =
       minViews?: number
       minVelocity?: number
     }
-  | { type: 'videos:query:reply'; videos: Video[]; meta: MetaInfo; fromCache: boolean }
+  | {
+      type: 'videos:query:reply'
+      videos: Video[]
+      meta: MetaInfo
+      fromCache: boolean
+      /** Unfiltered / stepwise counts so empty state can explain itself */
+      storedCount?: number
+      inWindowCount?: number
+    }
   | { type: 'meta:get' }
   | { type: 'meta:get:reply'; meta: MetaInfo }
   | { type: 'settings:get' }

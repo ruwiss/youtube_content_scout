@@ -4,21 +4,28 @@ import {
   MAX_CONCURRENCY,
   MIN_CONCURRENCY,
   REQUEST_JITTER_MS,
-  VIDEO_GC_DAYS,
 } from '../shared/constants'
+import { hydrateLocale, t } from '../shared/i18n'
 import type { Channel, DayWindow, FetchMode, FetchProgress, Video } from '../shared/types'
 import {
   db,
   getEnabledChannels,
   getSettings,
   getVideosForEnabledChannels,
-  gcOldVideos,
   setMeta,
   updateChannelFeed,
+  remappingChannelVideos,
+  replaceChannelVideos,
+  patchVideoPublishedAt,
+  patchVideoDurations,
   upsertChannels,
-  upsertVideos,
 } from '../db/schema'
-import { channelsNeedingRefresh, fetchChannelVideosInWindow } from '../innertube/client'
+import {
+  channelsNeedingRefresh,
+  fetchChannelVideosInWindow,
+  fetchVideoDurationSeconds,
+} from '../innertube/client'
+import { fetchChannelRss } from '../innertube/rss'
 import { resolveToUcid } from '../innertube/resolve-id'
 import { dedupeChannelName } from '../shared/channel-display'
 import { jitter, sleep } from '../shared/parse-helpers'
@@ -51,7 +58,7 @@ async function ensureUcid(channel: Channel): Promise<Channel> {
         url: channel.url || `https://www.youtube.com/${handle || channel.channelId}`,
       }
     }
-    throw new Error('Kanal kimliği çözülemedi')
+    throw new Error(t().channelIdUnresolved)
   }
 
   const updated: Channel = {
@@ -62,6 +69,7 @@ async function ensureUcid(channel: Channel): Promise<Channel> {
   }
   await upsertChannels([updated])
   if (channel.channelId !== ucid) {
+    await remappingChannelVideos(channel.channelId, ucid)
     await db.channels.delete(channel.channelId)
   }
   return updated
@@ -102,7 +110,7 @@ async function processChannel(
     const resolved = await ensureUcid(channel)
     const result = await fetchChannelVideosInWindow(resolved, days, Date.now(), { deep })
     if (result.videos.length) {
-      await upsertVideos(result.videos)
+      await replaceChannelVideos(resolved.channelId, result.videos)
     }
     await applyMeta(resolved, result.meta)
 
@@ -121,7 +129,7 @@ async function processChannel(
       await updateChannelFeed(resolved.channelId, {
         feedFetchedAt: Date.now(),
         feedStatus: 'ok',
-        feedError: result.videos.length ? undefined : 'Son 7 günde video yok',
+        feedError: result.videos.length ? undefined : t().noRecentVideos,
       })
       return {}
     }
@@ -136,7 +144,7 @@ async function processChannel(
     const msg = e instanceof Error ? e.message : String(e)
     const rateLimited = msg.startsWith('RATE_LIMIT') || /429|503/.test(msg)
     const friendly =
-      msg.includes('abort') || msg.includes('AbortError') ? 'Zaman aşımı' : msg
+      msg.includes('abort') || msg.includes('AbortError') ? t().timeout : msg
     try {
       await updateChannelFeed(channel.channelId, {
         feedStatus: 'error',
@@ -155,11 +163,12 @@ export async function runVideoFetch(
   onProgress: ProgressCb,
 ): Promise<{ videos: Video[]; progress: FetchProgress; fromCache: boolean }> {
   cancelRequested = false
+  await hydrateLocale()
   const settings = await getSettings()
   const enabled = await getEnabledChannels()
 
   if (!enabled.length) {
-    throw new Error('Aktif kanal yok. Kanallar sekmesinden en az bir kanal seç.')
+    throw new Error(t().noEnabledChannels)
   }
 
   const queue = pickQueue(enabled, mode, settings.feedTtlMs)
@@ -206,7 +215,7 @@ export async function runVideoFetch(
     if (retry.length) {
       progress.mode = 'errors-only'
       progress.total = progress.completed + retry.length
-      progress.currentChannel = `Derin yeniden deneme (${retry.length})`
+      progress.currentChannel = t().deepRetry(retry.length)
       onProgress({ ...progress })
       activeConcurrency = 3
       await runPool(retry, days, progress, onProgress, true)
@@ -216,14 +225,13 @@ export async function runVideoFetch(
     const still = (await getEnabledChannels()).filter((c) => c.feedStatus === 'error')
     if (still.length) {
       progress.total = progress.completed + still.length
-      progress.currentChannel = `Sıralı derin deneme (${still.length})`
+      progress.currentChannel = t().sequentialRetry(still.length)
       onProgress({ ...progress })
       activeConcurrency = 1
       await runPool(still, days, progress, onProgress, true)
     }
   }
 
-  await gcOldVideos(VIDEO_GC_DAYS)
   await setMeta(
     mode === 'force' || mode === 'bootstrap' ? 'lastFullFeedSyncAt' : 'lastPartialFeedSyncAt',
     Date.now(),
@@ -302,4 +310,46 @@ export function decideFetchMode(
   if (!videoCount) return 'bootstrap'
   if (staleCount === 0) return 'cache-only'
   return 'stale-only'
+}
+
+/** Overlay Atom feed publish times onto videos already in IndexedDB. */
+export async function repairPublishedAtFromRss(): Promise<number> {
+  const enabled = await getEnabledChannels()
+  const queue = enabled.filter((c) => c.channelId.startsWith('UC'))
+  if (!queue.length) return 0
+
+  const updates: Array<{ videoId: string; publishedAt: number }> = []
+  let cursor = 0
+  const workers = Math.min(8, queue.length)
+
+  async function worker(): Promise<void> {
+    while (cursor < queue.length) {
+      const channel = queue[cursor++]
+      const rss = await fetchChannelRss(channel.channelId)
+      for (const r of rss) updates.push({ videoId: r.videoId, publishedAt: r.publishedAt })
+    }
+  }
+
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  return patchVideoPublishedAt(updates)
+}
+
+/** Fill lengthSeconds via player API for rows that have no duration. */
+export async function hydrateVideoDurations(videoIds: string[]): Promise<number> {
+  const unique = [...new Set(videoIds.filter(Boolean))].slice(0, 80)
+  if (!unique.length) return 0
+  const updates: Array<{ videoId: string; durationSeconds: number }> = []
+  let cursor = 0
+  const workers = Math.min(4, unique.length)
+
+  async function worker(): Promise<void> {
+    while (cursor < unique.length) {
+      const id = unique[cursor++]
+      const d = await fetchVideoDurationSeconds(id)
+      if (d != null) updates.push({ videoId: id, durationSeconds: d })
+    }
+  }
+
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  return patchVideoDurations(updates)
 }

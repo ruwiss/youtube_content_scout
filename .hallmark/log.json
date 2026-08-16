@@ -1,5 +1,15 @@
 [
   {
+    "date": "2026-08-15",
+    "macrostructure": "Catalogue",
+    "theme": "Aurora",
+    "enrichment": "none",
+    "scope": "app",
+    "nav": "N3",
+    "footer": "Ft2",
+    "brief": "YouTube Hot Subs redesign · atmospheric catalogue · popup + dashboard"
+  },
+  {
     "date": "2026-08-06",
     "macrostructure": "Workbench",
     "theme": "Midnight",

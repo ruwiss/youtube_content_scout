@@ -1,4 +1,5 @@
 import {
+  FETCH_WINDOW_DAYS,
   INNERTUBE_API_KEY,
   INNERTUBE_CLIENT_VERSION,
   MAX_PAGES_PER_CHANNEL,
@@ -8,6 +9,8 @@ import {
 import type { Channel, DayWindow, Video } from '../shared/types'
 import { dedupeChannelName } from '../shared/channel-display'
 import { cutoffForDays } from '../shared/filter-sort'
+import { t } from '../shared/i18n'
+import { parseLengthSecondsFromHtml, SHORT_MAX_SECONDS } from '../shared/parse-helpers'
 import { normalizeThumbnailUrl } from '../shared/thumbnails'
 import {
   parseBrowseResponse,
@@ -15,6 +18,7 @@ import {
   type ParsedVideoItem,
 } from './parse'
 import { fetchChannelMeta } from './enrich-channel'
+import { fetchChannelRss, type RssVideo } from './rss'
 
 export interface ChannelFetchResult {
   channelId: string
@@ -56,15 +60,13 @@ async function fetchWithTimeout(
   }
 }
 
-function toVideo(item: ParsedVideoItem, channel: Channel, now: number): Video | null {
-  // Allow undated only if we still want ranking — skip undated for window accuracy
-  if (!item.publishedAt) return null
+function toVideo(item: ParsedVideoItem, channel: Channel, now: number): Video {
   return {
     videoId: item.videoId,
     channelId: channel.channelId,
     channelName: dedupeChannelName(channel.name || channel.channelId),
     title: item.title,
-    publishedAt: item.publishedAt,
+    publishedAt: item.publishedAt && item.publishedAt > 0 ? item.publishedAt : now,
     viewCount: item.viewCount,
     thumbnailUrl: normalizeThumbnailUrl(item.videoId, item.thumbnailUrl),
     isShort: item.isShort,
@@ -77,6 +79,18 @@ function allOlderThan(items: ParsedVideoItem[], cutoff: number): boolean {
   const dated = items.filter((v) => v.publishedAt != null)
   if (!dated.length) return false
   return dated.every((v) => (v.publishedAt as number) < cutoff)
+}
+
+function mergeRss(collected: ParsedVideoItem[], rss: RssVideo[]): void {
+  if (!rss.length) return
+  const byId = new Map(rss.map((r) => [r.videoId, r]))
+  for (const item of collected) {
+    const r = byId.get(item.videoId)
+    if (!r) continue
+    item.publishedAt = r.publishedAt
+    if (!item.viewCount && r.viewCount) item.viewCount = r.viewCount
+    if (!item.thumbnailUrl && r.thumbnailUrl) item.thumbnailUrl = r.thumbnailUrl
+  }
 }
 
 function browseHeaders(ctx: ClientContext): HeadersInit {
@@ -109,6 +123,74 @@ async function postBrowse(
   }
   if (!res.ok) throw new Error(`Browse HTTP ${res.status}`)
   return res.json()
+}
+
+export async function fetchVideoDurationSeconds(videoId: string): Promise<number | null> {
+  if (!videoId) return null
+  try {
+    const page = await fetchWithTimeout(
+      `${URLS.youtubeOrigin}/watch?v=${encodeURIComponent(videoId)}&hl=en&bpctr=9999999999`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'Accept-Language': 'en' },
+      },
+      10_000,
+    )
+    if (page.ok) {
+      const fromHtml = parseLengthSecondsFromHtml(await page.text())
+      if (fromHtml != null) return fromHtml
+    }
+  } catch {
+    /* fall through to player */
+  }
+  try {
+    const url = `${URLS.innertubePlayer}?key=${encodeURIComponent(sharedContext.apiKey)}&prettyPrint=false`
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          ...browseHeaders(sharedContext),
+          Referer: `${URLS.youtubeOrigin}/watch?v=${videoId}`,
+        },
+        body: JSON.stringify({
+          context: clientContext(sharedContext),
+          videoId,
+        }),
+      },
+      8_000,
+    )
+    if (!res.ok) return null
+    const json = (await res.json()) as {
+      videoDetails?: { lengthSeconds?: string | number }
+      microformat?: { playerMicroformatRenderer?: { lengthSeconds?: string | number } }
+    }
+    const raw =
+      json.videoDetails?.lengthSeconds ??
+      json.microformat?.playerMicroformatRenderer?.lengthSeconds
+    const n = Number(raw)
+    if (Number.isFinite(n) && n > 0 && n < 24 * 3600) return Math.floor(n)
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+export async function fillMissingDurations(items: ParsedVideoItem[], limit = 12): Promise<void> {
+  const need = items.filter((v) => !(v.durationSeconds && v.durationSeconds > 0)).slice(0, limit)
+  if (!need.length) return
+  let cursor = 0
+  const workers = Math.min(4, need.length)
+  async function worker() {
+    while (cursor < need.length) {
+      const item = need[cursor++]
+      const d = await fetchVideoDurationSeconds(item.videoId)
+      if (d != null) item.durationSeconds = d
+    }
+  }
+  await Promise.all(Array.from({ length: workers }, () => worker()))
 }
 
 function clientContext(ctx: ClientContext) {
@@ -244,11 +326,14 @@ async function firstPageMultiStrategy(
   const errors: string[] = []
   const ucid = channel.channelId.startsWith('UC') ? channel.channelId : null
 
+  const usable = (r: { videos: ParsedVideoItem[] }) =>
+    r.videos.some((v) => v.publishedAt != null)
+
   // 1) Videos tab browse (needs UC)
   if (ucid) {
     try {
       const r = await browseVideosTab(ucid, sharedContext, now, timeout)
-      if (r.videos.length) return r
+      if (usable(r)) return r
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       if (msg.startsWith('RATE_LIMIT')) throw e
@@ -258,7 +343,7 @@ async function firstPageMultiStrategy(
     // 2) Uploads playlist
     try {
       const r = await browseUploadsPlaylist(ucid, sharedContext, now, timeout)
-      if (r.videos.length) return r
+      if (usable(r)) return r
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       if (msg.startsWith('RATE_LIMIT')) throw e
@@ -279,7 +364,7 @@ async function firstPageMultiStrategy(
   return {
     videos: [],
     continuation: null,
-    lastError: errors[errors.length - 1] || 'Boş yanıt',
+    lastError: errors[errors.length - 1] || t().emptyResponse,
   }
 }
 
@@ -295,7 +380,7 @@ export async function fetchChannelVideosInWindow(
 ): Promise<ChannelFetchResult> {
   void days
   const deep = Boolean(opts?.deep)
-  const fetchCutoff = cutoffForDays(7, now)
+  const fetchCutoff = cutoffForDays(FETCH_WINDOW_DAYS, now)
   const collected: ParsedVideoItem[] = []
   let pages = 0
 
@@ -305,7 +390,7 @@ export async function fetchChannelVideosInWindow(
         channelId: channel.channelId,
         videos: [],
         pages: 0,
-        error: 'Geçersiz kanal kimliği',
+        error: t().invalidChannelId,
       }
     }
 
@@ -313,6 +398,14 @@ export async function fetchChannelVideosInWindow(
     pages = 1
     collected.push(...first.videos)
     let continuation = first.continuation
+
+    // Newest-first page with no parseable dates: keep the page, stop paging.
+    if (collected.length && collected.every((v) => v.publishedAt == null)) {
+      collected.forEach((v, i) => {
+        v.publishedAt = now - i * 3_600_000
+      })
+      continuation = null
+    }
 
     if (first.videos.length && allOlderThan(first.videos, fetchCutoff)) {
       continuation = null
@@ -337,6 +430,9 @@ export async function fetchChannelVideosInWindow(
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         if (msg.startsWith('RATE_LIMIT')) {
+          const rss = await fetchChannelRss(channel.channelId)
+          mergeRss(collected, rss)
+          await fillMissingDurations(collected)
           const mapped = mapItems(collected, channel, now, fetchCutoff)
           return {
             channelId: channel.channelId,
@@ -347,6 +443,36 @@ export async function fetchChannelVideosInWindow(
           }
         }
         break
+      }
+    }
+
+    const rss = await fetchChannelRss(channel.channelId)
+    mergeRss(collected, rss)
+
+    if (collected.some((v) => !v.durationSeconds)) {
+      try {
+        const htmlPage = await htmlVideosPage(channel, now, 15_000)
+        const byId = new Map(htmlPage.videos.map((v) => [v.videoId, v]))
+        for (const item of collected) {
+          const h = byId.get(item.videoId)
+          if (!h) continue
+          if (!item.durationSeconds && h.durationSeconds) item.durationSeconds = h.durationSeconds
+          if (h.isShort) item.isShort = true
+        }
+      } catch {
+        /* html duration merge is best-effort */
+      }
+    }
+
+    await fillMissingDurations(collected)
+    for (const item of collected) {
+      if (
+        !item.isShort &&
+        item.durationSeconds != null &&
+        item.durationSeconds > 0 &&
+        item.durationSeconds <= SHORT_MAX_SECONDS
+      ) {
+        item.isShort = true
       }
     }
 
@@ -387,7 +513,7 @@ export async function fetchChannelVideosInWindow(
     // Abort → friendlier
     const friendly =
       msg === 'The user aborted a request.' || msg.includes('AbortError')
-        ? 'Zaman aşımı'
+        ? t().timeout
         : msg
     return { channelId: channel.channelId, videos: [], pages, error: friendly }
   }
@@ -405,8 +531,7 @@ function mapItems(
     if (seen.has(item.videoId)) continue
     seen.add(item.videoId)
     if (item.publishedAt != null && item.publishedAt < fetchCutoff) continue
-    const v = toVideo(item, channel, now)
-    if (v) out.push(v)
+    out.push(toVideo(item, channel, now))
   }
   return out
 }
@@ -425,6 +550,7 @@ export function channelsNeedingRefresh(
   return channels.filter((c) => {
     if (!c.feedFetchedAt) return true
     if (c.feedStatus === 'error' || c.feedStatus === 'pending') return true
+    if (!feedTtlMs || !Number.isFinite(feedTtlMs)) return false
     return now - c.feedFetchedAt > feedTtlMs
   })
 }
