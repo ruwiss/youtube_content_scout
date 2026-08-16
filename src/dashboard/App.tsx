@@ -425,7 +425,10 @@ export function App() {
       <nav className="rail" aria-label={copy.navAria}>
         <div className="rail-brand">
           <BrandMark size={28} />
-          <span className="wordmark">{APP_NAME}</span>
+          <span className="wordmark" aria-label={APP_NAME}>
+            <span>Content</span>
+            <span>Scout</span>
+          </span>
         </div>
         <div className="rail-links">
           <button
