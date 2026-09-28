@@ -4,6 +4,7 @@ import type { Channel, DayWindow, FetchMode, ScanProgress } from '../shared/type
 import { hydrateLocale, t } from '../shared/i18n'
 import {
   getAllChannels,
+  getAllVideos,
   getEnabledChannels,
   getMetaNumber,
   getSettings,
@@ -32,6 +33,12 @@ import {
 chrome.runtime.onInstalled.addListener(() => {
   void openDb()
   void mergePendingScanInBackground()
+})
+
+/** No popup — the toolbar button opens the dashboard directly. */
+chrome.action.onClicked.addListener(() => {
+  const url = chrome.runtime.getURL('src/dashboard/dashboard.html')
+  void chrome.tabs.create({ url })
 })
 
 let scanRunning = false
@@ -459,6 +466,55 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           } satisfies ExtensionMessage)
           break
         }
+        case 'channels:inactive': {
+          const months = Math.max(1, message.months || 6)
+          const cutoff = Date.now() - months * 30 * 24 * 60 * 60 * 1000
+          const channels = await getAllChannels()
+          const videos = await getAllVideos()
+          const latest = new Map<string, number>()
+          for (const v of videos) {
+            const p = effectivePublishedAt(v)
+            if (!p) continue
+            if (p > (latest.get(v.channelId) ?? 0)) latest.set(v.channelId, p)
+          }
+          const inactiveIds: string[] = []
+          let unknownCount = 0
+          for (const c of channels) {
+            if (!c.enabled) continue
+            const last =
+              latest.get(c.channelId) ?? (c.handle ? latest.get(c.handle) : undefined)
+            if (last == null) {
+              unknownCount++
+              continue
+            }
+            if (last < cutoff) inactiveIds.push(c.channelId)
+          }
+          sendResponse({
+            type: 'channels:inactive:reply',
+            channelIds: inactiveIds,
+            unknownCount,
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'channels:importApply': {
+          const idSet = new Set(message.channelIds)
+          const handleSet = new Set(message.handles.map((h) => h.toLowerCase()))
+          const all = await getAllChannels()
+          const matchIds = all
+            .filter(
+              (c) =>
+                idSet.has(c.channelId) || (c.handle && handleSet.has(c.handle.toLowerCase())),
+            )
+            .map((c) => c.channelId)
+          await setAllChannelsEnabled(false)
+          if (matchIds.length) await setChannelsEnabled(matchIds, true)
+          sendResponse({
+            type: 'channels:importApply:reply',
+            matched: matchIds.length,
+            total: all.length,
+          } satisfies ExtensionMessage)
+          break
+        }
         case 'extract:progress': {
           await handleExtractProgress(message.progress, message.batch)
           sendResponse({ ok: true })
@@ -546,6 +602,8 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
             sort: message.sort ?? settings.sortMode ?? 'velocity',
             minViews: message.minViews ?? settings.minViews ?? 0,
             minVelocity: message.minVelocity ?? settings.minVelocity ?? 0,
+            minDurationSec: message.minDurationSec ?? settings.minDurationSec ?? 0,
+            maxDurationSec: message.maxDurationSec ?? settings.maxDurationSec ?? 0,
           }).map((v) => ({
             ...v,
             publishedAt: effectivePublishedAt(v),

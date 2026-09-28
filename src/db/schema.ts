@@ -122,11 +122,39 @@ function normalizeChannel(c: Channel): Channel {
   }
 }
 
+/**
+ * v2: new default filter set (3 days · 5K+ views · 5m+ · ≤1h). Applied once
+ * over stored settings so existing installs pick the new defaults up.
+ */
+const SETTINGS_VERSION = 2
+
 export async function getSettings(): Promise<AppSettings> {
   const meta = await readMetaRaw()
-  const merged = { ...DEFAULT_SETTINGS, ...(meta['settings'] as Partial<AppSettings> | undefined) }
+  const stored = meta['settings'] as Partial<AppSettings> | undefined
+  const version = typeof meta['settingsVersion'] === 'number' ? meta['settingsVersion'] : 1
+  let merged = { ...DEFAULT_SETTINGS, ...stored }
+  if (version < SETTINGS_VERSION) {
+    merged = {
+      ...merged,
+      defaultDays: DEFAULT_SETTINGS.defaultDays,
+      minViews: DEFAULT_SETTINGS.minViews,
+      minDurationSec: DEFAULT_SETTINGS.minDurationSec,
+      maxDurationSec: DEFAULT_SETTINGS.maxDurationSec,
+    }
+    await enqueue(async () => {
+      const m = await readMetaRaw()
+      m['settings'] = { ...stored, ...{
+        defaultDays: merged.defaultDays,
+        minViews: merged.minViews,
+        minDurationSec: merged.minDurationSec,
+        maxDurationSec: merged.maxDurationSec,
+      } }
+      m['settingsVersion'] = SETTINGS_VERSION
+      await writeMetaRaw(m)
+    })
+  }
   merged.feedTtlMs = 0
-  if (![0, 1, 3, 5, 7].includes(merged.defaultDays)) merged.defaultDays = 7
+  if (![0, 1, 3, 5, 7].includes(merged.defaultDays)) merged.defaultDays = 3
   return merged
 }
 

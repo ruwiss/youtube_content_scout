@@ -1,4 +1,4 @@
-/* Hallmark · genre: atmospheric · macrostructure: Catalogue · theme: Aurora
+/* Hallmark · genre: atmospheric · macrostructure: Catalogue · theme: Graphite
  * tone: cinematic · audience: power YouTube users · use: pick hot videos from filtered subs
  * nav: N3 side-rail · footer: Ft2 · enrichment: none · design-system: design.md · designed-as-app
  * F6 knobs: ratio=16/9 · density=4-up · price=under-name · action=exclude
@@ -10,28 +10,26 @@
 @import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap');
 
 :root {
-  --color-paper: oklch(12% 0.022 200);
-  --color-paper-2: oklch(16% 0.024 200);
-  --color-paper-3: oklch(20% 0.026 200);
-  --color-ink: oklch(94% 0.012 200);
-  --color-ink-2: oklch(78% 0.018 200);
-  --color-ink-muted: oklch(72% 0.016 200);
-  --color-ink-faint: oklch(56% 0.016 200);
-  --color-line: oklch(28% 0.022 200);
-  --color-rule-2: oklch(36% 0.024 200);
-  --color-accent: oklch(78% 0.11 195);
-  --color-accent-ink: oklch(16% 0.03 200);
-  --color-accent-2: oklch(72% 0.09 210);
-  --color-focus: oklch(80% 0.12 195);
+  --color-paper: oklch(14.5% 0 0);
+  --color-paper-2: oklch(18.5% 0 0);
+  --color-paper-3: oklch(23% 0 0);
+  --color-ink: oklch(93% 0 0);
+  --color-ink-2: oklch(76% 0 0);
+  --color-ink-muted: oklch(68% 0 0);
+  --color-ink-faint: oklch(52% 0 0);
+  --color-line: oklch(27% 0 0);
+  --color-rule-2: oklch(35% 0 0);
+  --color-accent: oklch(88% 0 0);
+  --color-accent-ink: oklch(16% 0 0);
+  --color-accent-2: oklch(72% 0 0);
+  --color-focus: oklch(90% 0 0);
   --color-ok: oklch(78% 0.11 165);
   --color-danger: oklch(78% 0.14 25);
   --color-warn: oklch(82% 0.12 85);
-  --color-bloom-1: oklch(70% 0.12 195 / 0.16);
-  --color-bloom-2: oklch(58% 0.08 210 / 0.12);
-  --color-scrim: oklch(8% 0.02 200 / 0.62);
-  --color-thumb: oklch(10% 0.02 200);
-  --color-overlay: oklch(10% 0.02 200 / 0.78);
-  --color-check-idle: oklch(94% 0.012 200 / 0.55);
+  --color-scrim: oklch(8% 0 0 / 0.62);
+  --color-thumb: oklch(11% 0 0);
+  --color-overlay: oklch(11% 0 0 / 0.82);
+  --color-check-idle: oklch(93% 0 0 / 0.55);
 
   --font-display: 'Sentient', 'Newsreader', ui-serif, Georgia, serif;
   --font-body: 'Geist', ui-sans-serif, system-ui, sans-serif;

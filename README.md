@@ -4,7 +4,7 @@ ContentScout is a Chrome extension that ranks recent uploads from your YouTube s
 
 It does not use the YouTube Data API and does not ask for a Google Cloud key. While you are signed in, it reads `youtube.com` and keeps the index in IndexedDB on this computer.
 
-English is the default. Switch to Turkish from the popup or the dashboard rail.
+English is the default. Switch to Turkish from the dashboard rail.
 
 **Repo:** [github.com/ruwiss/youtube_content_scout](https://github.com/ruwiss/youtube_content_scout)
 

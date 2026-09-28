@@ -51,6 +51,10 @@ export interface AppSettings {
   sortMode?: SortMode
   minViews?: number
   minVelocity?: number
+  /** Hide videos shorter than this (seconds). 0 = off. Unknown duration stays. */
+  minDurationSec?: number
+  /** Hide videos longer than this (seconds). 0 = off. Unknown duration stays. */
+  maxDurationSec?: number
 }
 
 export interface ScanProgress {

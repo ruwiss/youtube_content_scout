@@ -8,7 +8,7 @@ import type {
   SortMode,
   Video,
 } from '../shared/types'
-import { DAY_OPTIONS, MIN_VIEWS_PRESETS, APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
+import { DAY_OPTIONS, MIN_VIEWS_PRESETS, MIN_DURATION_PRESETS, MAX_DURATION_PRESETS, APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
 import {
   formatDuration,
   formatLastUpdate,
@@ -54,6 +54,9 @@ export function App() {
   const [hideShorts, setHideShorts] = useState(true)
   const [sortMode, setSortMode] = useState<SortMode>('velocity')
   const [minViews, setMinViews] = useState(0)
+  const [minDur, setMinDur] = useState(0)
+  const [maxDur, setMaxDur] = useState(0)
+  const [inactiveMonths, setInactiveMonths] = useState(6)
   const [search, setSearch] = useState('')
   const [channelSearch, setChannelSearch] = useState('')
   const [showErrorsOnly, setShowErrorsOnly] = useState(false)
@@ -78,7 +81,14 @@ export function App() {
     | { kind: 'bulk'; ids: string[]; label: string }
     | null
   >(null)
-  const [actionConfirm, setActionConfirm] = useState<'scan' | 'refresh' | null>(null)
+  const [actionConfirm, setActionConfirm] = useState<'scan' | 'refresh' | 'import' | null>(null)
+  const [importPending, setImportPending] = useState<{
+    channelIds: string[]
+    handles: string[]
+    enable: number
+    disable: number
+  } | null>(null)
+  const importFileRef = useRef<HTMLInputElement>(null)
 
   const copy = t()
 
@@ -95,6 +105,8 @@ export function App() {
       q: string,
       sort: SortMode,
       minV: number,
+      minD = 0,
+      maxD = 0,
     ) => {
       const res = (await send({
         type: 'videos:query',
@@ -103,6 +115,8 @@ export function App() {
         search: q,
         sort,
         minViews: minV,
+        minDurationSec: minD,
+        maxDurationSec: maxD,
       })) as ExtensionMessage
 
       if (res?.type === 'videos:query:reply') {
@@ -159,6 +173,8 @@ export function App() {
         setHideShorts(settingsRes.settings.hideShorts)
         setSortMode(settingsRes.settings.sortMode ?? 'velocity')
         setMinViews(settingsRes.settings.minViews ?? 0)
+        setMinDur(settingsRes.settings.minDurationSec ?? 0)
+        setMaxDur(settingsRes.settings.maxDurationSec ?? 0)
       }
       if (!cancelled) {
         setHydrated(true)
@@ -172,7 +188,7 @@ export function App() {
 
   useEffect(() => {
     if (!hydrated) return
-    void loadQuery(days, hideShorts, search, sortMode, minViews)
+    void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
     void send({
       type: 'settings:set',
       settings: {
@@ -180,9 +196,11 @@ export function App() {
         hideShorts,
         sortMode,
         minViews,
+        minDurationSec: minDur,
+        maxDurationSec: maxDur,
       },
     })
-  }, [hydrated, days, hideShorts, search, sortMode, minViews, loadQuery])
+  }, [hydrated, days, hideShorts, search, sortMode, minViews, minDur, maxDur, loadQuery])
 
   useEffect(() => {
     if (tab === 'channels') void loadChannels()
@@ -230,7 +248,7 @@ export function App() {
             ? ui.bannerFromCache
             : ui.bannerDone(msg.progress.errors, msg.progress.completed),
         )
-        void loadQuery(days, hideShorts, search, sortMode, minViews)
+        void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
         void loadChannels()
       }
       if (msg.type === 'videos:error') {
@@ -239,12 +257,12 @@ export function App() {
       }
       if (msg.type === 'videos:datesRepaired') {
         setBanner(msg.updated > 0 ? ui.bannerDatesUpdated(msg.updated) : ui.bannerListReady)
-        void loadQuery(days, hideShorts, search, sortMode, minViews)
+        void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
       }
       if (msg.type === 'videos:durationsUpdated') {
         if (msg.updated > 0) {
           setBanner(ui.bannerDurationsUpdated(msg.updated))
-          void loadQuery(days, hideShorts, search, sortMode, minViews)
+          void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
         }
       }
       if (msg.type === 'channels:progress') {
@@ -278,7 +296,7 @@ export function App() {
     }
     chrome.runtime.onMessage.addListener(listener)
     return () => chrome.runtime.onMessage.removeListener(listener)
-  }, [loadQuery, loadChannels, days, hideShorts, search, sortMode, minViews, locale])
+  }, [loadQuery, loadChannels, days, hideShorts, search, sortMode, minViews, minDur, maxDur, locale])
 
   const filteredChannels = useMemo(() => {
     const q = channelSearch.trim().toLowerCase()
@@ -321,7 +339,7 @@ export function App() {
         prev.map((x) => (x.channelId === channelId ? { ...x, enabled: false } : x)),
       )
       setVideos((prev) => prev.filter((v) => v.channelId !== channelId))
-      void loadQuery(days, hideShorts, search, sortMode, minViews)
+      void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
       void loadChannels()
     }
   }
@@ -336,7 +354,7 @@ export function App() {
       setChannels((prev) =>
         prev.map((x) => (x.channelId === res.channel.channelId ? res.channel : x)),
       )
-      void loadQuery(days, hideShorts, search, sortMode, minViews)
+      void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
     }
   }
 
@@ -366,7 +384,7 @@ export function App() {
     void (async () => {
       await send({ type: 'channels:setAllEnabled', enabled: true })
       await loadChannels()
-      await loadQuery(days, hideShorts, search, sortMode, minViews)
+      await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
     })()
   }
 
@@ -383,7 +401,7 @@ export function App() {
     void (async () => {
       await send({ type: 'channels:setEnabledBulk', channelIds: ids, enabled: true })
       await loadChannels()
-      await loadQuery(days, hideShorts, search, sortMode, minViews)
+      await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
     })()
   }
 
@@ -401,7 +419,7 @@ export function App() {
       enabled: false,
     })
     await loadChannels()
-    await loadQuery(days, hideShorts, search, sortMode, minViews)
+    await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
   }
 
   const requestScan = () => {
@@ -422,12 +440,109 @@ export function App() {
       void send({ type: 'channels:scan' })
       return
     }
+    if (action === 'import') {
+      const pending = importPending
+      setImportPending(null)
+      if (!pending) return
+      void (async () => {
+        const res = (await send({
+          type: 'channels:importApply',
+          channelIds: pending.channelIds,
+          handles: pending.handles,
+        })) as ExtensionMessage
+        if (res?.type === 'channels:importApply:reply') {
+          setScanStatus(copy.importDone(res.matched))
+        }
+        await loadChannels()
+        await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+      })()
+      return
+    }
     void send({ type: 'videos:fetch', force: true, days })
   }
 
   const retryErrors = () => {
     setError('')
     void send({ type: 'videos:fetch', retryErrors: true, days })
+  }
+
+  const findInactive = () => {
+    void (async () => {
+      const res = (await send({
+        type: 'channels:inactive',
+        months: inactiveMonths,
+      })) as ExtensionMessage
+      if (res?.type !== 'channels:inactive:reply') return
+      if (!res.channelIds.length) {
+        setScanStatus(copy.inactiveNone)
+        return
+      }
+      setExcludeConfirm({
+        kind: 'bulk',
+        ids: res.channelIds,
+        label: copy.inactiveChannelsLabel(res.channelIds.length, inactiveMonths),
+      })
+    })()
+  }
+
+  const exportActive = () => {
+    const active = channels.filter((c) => c.enabled)
+    if (!active.length) {
+      setScanStatus(copy.exportEmpty)
+      return
+    }
+    const payload = {
+      app: APP_NAME,
+      kind: 'channel-backup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      channels: active.map((c) => ({
+        channelId: c.channelId,
+        handle: c.handle,
+        name: c.name,
+        url: c.url,
+      })),
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `contentscout-channels-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const onImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const data = JSON.parse(await file.text()) as {
+        channels?: Array<{ channelId?: unknown; handle?: unknown }>
+      }
+      if (!Array.isArray(data?.channels)) throw new Error('bad backup')
+      const channelIds = data.channels
+        .map((c) => String(c?.channelId ?? ''))
+        .filter((s) => s.startsWith('UC'))
+      const handles = data.channels
+        .map((c) => String(c?.handle ?? ''))
+        .filter((s) => s.startsWith('@'))
+      if (!channelIds.length && !handles.length) throw new Error('bad backup')
+      const idSet = new Set(channelIds)
+      const handleSet = new Set(handles.map((h) => h.toLowerCase()))
+      const matched = channels.filter(
+        (c) => idSet.has(c.channelId) || (c.handle && handleSet.has(c.handle.toLowerCase())),
+      ).length
+      setImportPending({
+        channelIds,
+        handles,
+        enable: matched,
+        disable: channels.length - matched,
+      })
+      setActionConfirm('import')
+    } catch {
+      setError(copy.importInvalid)
+    }
   }
 
   const indexLine =
@@ -584,6 +699,34 @@ export function App() {
               ))}
             </div>
 
+            <div className="seg" role="group" aria-label={copy.durMinAria}>
+              {MIN_DURATION_PRESETS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`seg-btn ${minDur === s ? 'is-active' : ''}`}
+                  aria-pressed={minDur === s}
+                  onClick={() => setMinDur(s)}
+                >
+                  {s === 0 ? copy.all : copy.durMinLabel(s / 60)}
+                </button>
+              ))}
+            </div>
+
+            <div className="seg" role="group" aria-label={copy.durMaxAria}>
+              {MAX_DURATION_PRESETS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`seg-btn ${maxDur === s ? 'is-active' : ''}`}
+                  aria-pressed={maxDur === s}
+                  onClick={() => setMaxDur(s)}
+                >
+                  {s === 0 ? copy.all : copy.durMaxLabel(s / 3600)}
+                </button>
+              ))}
+            </div>
+
             <input
               className="search"
               placeholder={copy.searchVideos}
@@ -622,6 +765,39 @@ export function App() {
             <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
               {copy.disableVisible}
             </button>
+            <div className="seg" role="group" aria-label={copy.inactiveAria}>
+              {[3, 6, 12].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`seg-btn ${inactiveMonths === m ? 'is-active' : ''}`}
+                  aria-pressed={inactiveMonths === m}
+                  onClick={() => setInactiveMonths(m)}
+                >
+                  {copy.inactiveMonthsLabel(m)}
+                </button>
+              ))}
+            </div>
+            <button className="btn btn-secondary" type="button" onClick={findInactive}>
+              {copy.disableInactive}
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={exportActive}>
+              {copy.exportActive}
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => importFileRef.current?.click()}
+            >
+              {copy.importActive}
+            </button>
+            <input
+              ref={importFileRef}
+              type="file"
+              accept="application/json,.json"
+              style={{ display: 'none' }}
+              onChange={(e) => void onImportFile(e)}
+            />
           </div>
         )}
 
@@ -935,11 +1111,17 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <p id="action-confirm-title" className="confirm-title">
-              {actionConfirm === 'scan' ? copy.confirmScanTitle : copy.confirmRefreshTitle}
+              {actionConfirm === 'scan'
+                ? copy.confirmScanTitle
+                : actionConfirm === 'import'
+                  ? copy.importConfirmTitle
+                  : copy.confirmRefreshTitle}
             </p>
             <p className="confirm-body">
               {actionConfirm === 'scan' ? (
                 copy.confirmScanBody
+              ) : actionConfirm === 'import' ? (
+                copy.importConfirmBody(importPending?.enable ?? 0, importPending?.disable ?? 0)
               ) : (
                 copy.confirmRefreshBody(meta?.enabledCount ?? 0)
               )}
@@ -953,7 +1135,11 @@ export function App() {
                 {copy.dismiss}
               </button>
               <button type="button" className="btn btn-primary" onClick={confirmAction}>
-                {actionConfirm === 'scan' ? copy.confirmScan : copy.confirmRefresh}
+                {actionConfirm === 'scan'
+                  ? copy.confirmScan
+                  : actionConfirm === 'import'
+                    ? copy.importActive
+                    : copy.confirmRefresh}
               </button>
             </div>
           </div>

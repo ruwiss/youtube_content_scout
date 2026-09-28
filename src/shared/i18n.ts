@@ -8,8 +8,6 @@ export function isLocale(value: unknown): value is Locale {
 
 export type Messages = {
   language: string
-  popupLede: string
-  popupOpen: string
   navAria: string
   tabVideos: string
   tabChannels: string
@@ -108,6 +106,22 @@ export type Messages = {
   scanSaved: (n: number) => string
   allChannelsLabel: (n: number) => string
   visibleChannelsLabel: (n: number) => string
+  durMinAria: string
+  durMaxAria: string
+  durMinLabel: (minutes: number) => string
+  durMaxLabel: (hours: number) => string
+  inactiveAria: string
+  inactiveMonthsLabel: (months: number) => string
+  disableInactive: string
+  inactiveChannelsLabel: (n: number, months: number) => string
+  inactiveNone: string
+  exportActive: string
+  importActive: string
+  exportEmpty: string
+  importConfirmTitle: string
+  importConfirmBody: (enable: number, disable: number) => string
+  importDone: (n: number) => string
+  importInvalid: string
   openingPage: string
   tabOpenFailed: string
   youtubeConnectFailed: string
@@ -150,8 +164,6 @@ export type Messages = {
 
 const en: Messages = {
   language: 'Language',
-  popupLede: 'Uploads that are starting to take off on the channels you keep',
-  popupOpen: 'Open catalogue',
   navAria: 'Section',
   tabVideos: 'Videos',
   tabChannels: 'Channels',
@@ -252,6 +264,23 @@ const en: Messages = {
   scanSaved: (n) => `${n} channels saved`,
   allChannelsLabel: (n) => `all channels (${n})`,
   visibleChannelsLabel: (n) => `${n} visible channels`,
+  durMinAria: 'Minimum duration',
+  durMaxAria: 'Maximum duration',
+  durMinLabel: (minutes) => `${minutes}m+`,
+  durMaxLabel: (hours) => `≤${hours}h`,
+  inactiveAria: 'Inactivity threshold',
+  inactiveMonthsLabel: (months) => `${months} mo`,
+  disableInactive: 'Disable inactive',
+  inactiveChannelsLabel: (n, months) => `${n} channels silent for ${months}+ months`,
+  inactiveNone: 'No inactive channels found',
+  exportActive: 'Export active',
+  importActive: 'Import',
+  exportEmpty: 'No enabled channels to export',
+  importConfirmTitle: 'Import channel backup?',
+  importConfirmBody: (enable, disable) =>
+    `To match the backup, ${enable} channels will be turned on and ${disable} turned off.`,
+  importDone: (n) => `Imported — ${n} channels turned on`,
+  importInvalid: 'Not a valid ContentScout channel backup',
   openingPage: 'Opening page…',
   tabOpenFailed: 'Could not open a tab',
   youtubeConnectFailed: 'Could not reach the YouTube page. Reload it and try again.',
@@ -295,8 +324,6 @@ const en: Messages = {
 
 const tr: Messages = {
   language: 'Dil',
-  popupLede: 'Uygun kanallarda tutmaya başlayan içerikler',
-  popupOpen: 'Katalogu aç',
   navAria: 'Bölüm',
   tabVideos: 'Videolar',
   tabChannels: 'Kanallar',
@@ -398,6 +425,23 @@ const tr: Messages = {
   scanSaved: (n) => `${n} kanal kaydedildi`,
   allChannelsLabel: (n) => `tüm kanallar (${n})`,
   visibleChannelsLabel: (n) => `görünen ${n} kanal`,
+  durMinAria: 'Min süre',
+  durMaxAria: 'Max süre',
+  durMinLabel: (minutes) => `${minutes}dk+`,
+  durMaxLabel: (hours) => `≤${hours}sa`,
+  inactiveAria: 'Hareketsizlik eşiği',
+  inactiveMonthsLabel: (months) => `${months} ay`,
+  disableInactive: 'Hareketsizleri kapat',
+  inactiveChannelsLabel: (n, months) => `${months}+ aydır videosuz ${n} kanal`,
+  inactiveNone: 'Hareketsiz kanal bulunamadı',
+  exportActive: 'Aktifleri indir',
+  importActive: 'İçe aktar',
+  exportEmpty: 'İndirilecek aktif kanal yok',
+  importConfirmTitle: 'Kanal yedeği içe aktarılsın mı?',
+  importConfirmBody: (enable, disable) =>
+    `Yedeğe göre ${enable} kanal açılacak, ${disable} kanal kapatılacak.`,
+  importDone: (n) => `İçe aktarıldı — ${n} kanal açıldı`,
+  importInvalid: 'Geçerli bir ContentScout kanal yedeği değil',
   openingPage: 'Sayfa açılıyor…',
   tabOpenFailed: 'Sekme açılamadı',
   youtubeConnectFailed: 'YouTube sayfasına bağlanılamadı. Sayfayı yenileyip tekrar deneyin.',

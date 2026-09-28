@@ -62,6 +62,10 @@ export function filterAndSortVideos(
     minViews?: number
     /** Minimum views/hour (velocity) */
     minVelocity?: number
+    /** Hide known-duration videos shorter than this (seconds). 0 = off */
+    minDurationSec?: number
+    /** Hide known-duration videos longer than this (seconds). 0 = off */
+    maxDurationSec?: number
   },
 ): Video[] {
   const now = opts.now ?? Date.now()
@@ -70,6 +74,8 @@ export function filterAndSortVideos(
   const sort = opts.sort ?? 'velocity'
   const minViews = opts.minViews ?? 0
   const minVelocity = opts.minVelocity ?? 0
+  const minDur = opts.minDurationSec ?? 0
+  const maxDur = opts.maxDurationSec ?? 0
 
   const list = videos
     .filter((v) => {
@@ -83,6 +89,14 @@ export function filterAndSortVideos(
     // viewCount 0 = bilinmiyor (parse edilemedi) — min izlenme ile gizleme
     .filter((v) => minViews <= 0 || v.viewCount === 0 || v.viewCount >= minViews)
     .filter((v) => (minVelocity > 0 ? videoVelocity(v, now) >= minVelocity : true))
+    // Süresi bilinmeyen (henüz hydrate edilmemiş) videolar gizlenmez
+    .filter((v) => {
+      const d = v.durationSeconds
+      if (d == null || d <= 0) return true
+      if (minDur > 0 && d < minDur) return false
+      if (maxDur > 0 && d > maxDur) return false
+      return true
+    })
     .filter((v) => {
       if (!q) return true
       return (

@@ -1,6 +1,6 @@
 # Design — ContentScout
 
-A locked design system for this extension. Every surface (popup, dashboard
+A locked design system for this extension. Every surface (dashboard
 videos, dashboard channels) reads this file before emitting code. Do not
 regenerate per page — extend or amend this file when the system needs to grow.
 
@@ -13,22 +13,23 @@ atmospheric
   16/9 product cards. Variation knobs: density 4-up, price treatment under
   name (views / velocity), micro-action exclude.
 - Content pages: n/a
-- Popup: compact Catalogue launcher (wordmark + one index line + one CTA)
+- Popup: none — the toolbar action opens the dashboard directly
 
 ## Theme
-Aurora (atmospheric cluster). Dark cool-cyan paper, Sentient display,
-Geist body, cyan accent.
+Graphite (neutral cluster). Flat dark neutral-gray paper, Sentient display,
+Geist body, near-white neutral accent. No gradients anywhere — every surface
+is a flat fill.
 
-- `--color-paper`   oklch(12% 0.022 200)
-- `--color-paper-2` oklch(16% 0.024 200)
-- `--color-paper-3` oklch(20% 0.026 200)
-- `--color-ink`     oklch(94% 0.012 200)
-- `--color-ink-2`   oklch(78% 0.018 200)
-- `--color-rule`    oklch(28% 0.022 200)
-- `--color-accent`  oklch(78% 0.11 195)
-- `--color-focus`   oklch(80% 0.12 195)
+- `--color-paper`   oklch(14.5% 0 0)
+- `--color-paper-2` oklch(18.5% 0 0)
+- `--color-paper-3` oklch(23% 0 0)
+- `--color-ink`     oklch(93% 0 0)
+- `--color-ink-2`   oklch(76% 0 0)
+- `--color-rule`    oklch(27% 0 0)
+- `--color-accent`  oklch(88% 0 0)
+- `--color-focus`   oklch(90% 0 0)
 
-Axes: dark / roman-serif / cool
+Axes: dark / roman-serif / neutral
 
 ## Typography
 - Display: Sentient, weight 500, style normal (wordmark + empty-state titles)
@@ -61,18 +62,16 @@ use named tokens (`var(--space-md)`), never raw values.
 ## Per-page allowances
 - Marketing pages MAY use enrichment (none exist).
 - App pages MUST NOT use enrichment — thumbnails carry the page.
-- Popup: typography only.
 
 ## What pages MUST share
 - The wordmark “ContentScout” in Sentient, roman typesetting.
-- The cyan accent and its placement (≤ 5 % per viewport; blooms are the
-  atmospheric exception, two cool radials, fixed, no animation).
+- The neutral near-white accent and its placement (≤ 5 % per viewport; no
+  blooms, no glows, no gradients — flat fills only).
 - Display + body + mono pairing.
 - CTA voice (slab, no pills).
 - Catalogue index line as the page header (counts + last sync).
 
 ## What pages MAY differ on
-- Popup is a launcher, not a grid.
 - Channels tab uses F3 tabular rows instead of F6 cards.
 
 ## Nav and footer
@@ -88,14 +87,14 @@ re-exports that file.
 ### tokens.css
 ```css
 :root {
-  --color-paper:      oklch(12% 0.022 200);
-  --color-paper-2:    oklch(16% 0.024 200);
-  --color-ink:        oklch(94% 0.012 200);
-  --color-ink-2:      oklch(78% 0.018 200);
-  --color-rule:       oklch(28% 0.022 200);
-  --color-accent:     oklch(78% 0.11 195);
-  --color-accent-ink: oklch(16% 0.03 200);
-  --color-focus:      oklch(80% 0.12 195);
+  --color-paper:      oklch(14.5% 0 0);
+  --color-paper-2:    oklch(18.5% 0 0);
+  --color-ink:        oklch(93% 0 0);
+  --color-ink-2:      oklch(76% 0 0);
+  --color-rule:       oklch(27% 0 0);
+  --color-accent:     oklch(88% 0 0);
+  --color-accent-ink: oklch(16% 0 0);
+  --color-focus:      oklch(90% 0 0);
 
   --font-display: "Sentient", "Newsreader", ui-serif, Georgia, serif;
   --font-body:    "Geist", ui-sans-serif, system-ui, sans-serif;
@@ -117,9 +116,9 @@ re-exports that file.
 ### Tailwind v4 `@theme`
 ```css
 @theme {
-  --color-paper:   oklch(12% 0.022 200);
-  --color-ink:     oklch(94% 0.012 200);
-  --color-accent:  oklch(78% 0.11 195);
+  --color-paper:   oklch(14.5% 0 0);
+  --color-ink:     oklch(93% 0 0);
+  --color-accent:  oklch(88% 0 0);
   --font-display:  "Sentient", ui-serif, Georgia, serif;
   --font-body:     "Geist", ui-sans-serif, system-ui, sans-serif;
   --spacing-md:    1.5rem;
@@ -132,9 +131,9 @@ re-exports that file.
 ```json
 {
   "color": {
-    "paper":  { "$value": "oklch(12% 0.022 200)", "$type": "color" },
-    "ink":    { "$value": "oklch(94% 0.012 200)", "$type": "color" },
-    "accent": { "$value": "oklch(78% 0.11 195)", "$type": "color" }
+    "paper":  { "$value": "oklch(14.5% 0 0)", "$type": "color" },
+    "ink":    { "$value": "oklch(93% 0 0)", "$type": "color" },
+    "accent": { "$value": "oklch(88% 0 0)", "$type": "color" }
   },
   "font": {
     "display": { "$value": "Sentient", "$type": "fontFamily" },
@@ -149,15 +148,15 @@ re-exports that file.
 ### shadcn/ui CSS variables
 ```css
 :root {
-  --background:         12%  0.022 200;
-  --foreground:         94%  0.012 200;
-  --primary:            78%  0.11  195;
-  --primary-foreground: 16%  0.03  200;
-  --muted:              28%  0.022 200;
-  --muted-foreground:   72%  0.016 200;
-  --border:             28%  0.022 200;
-  --input:              28%  0.022 200;
-  --ring:               80%  0.12  195;
+  --background:         14.5% 0 0;
+  --foreground:         93%   0 0;
+  --primary:            88%   0 0;
+  --primary-foreground: 16%   0 0;
+  --muted:              27%   0 0;
+  --muted-foreground:   68%   0 0;
+  --border:             27%   0 0;
+  --input:              27%   0 0;
+  --ring:               90%   0 0;
   --radius:             0;
 }
 ```

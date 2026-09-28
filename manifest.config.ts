@@ -12,7 +12,6 @@ export default defineManifest({
     '128': 'icons/icon128.png',
   },
   action: {
-    default_popup: 'src/popup/popup.html',
     default_title: '__MSG_extName__',
     default_icon: {
       '16': 'icons/icon16.png',

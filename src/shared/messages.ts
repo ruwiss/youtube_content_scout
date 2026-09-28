@@ -37,6 +37,16 @@ export type ExtensionMessage =
   | { type: 'channels:setEnabledBulk:reply'; updated: number }
   | { type: 'channels:setAllEnabled'; enabled: boolean }
   | { type: 'channels:setAllEnabled:reply'; updated: number }
+  | { type: 'channels:inactive'; months: number }
+  | {
+      type: 'channels:inactive:reply'
+      /** Enabled channels whose newest stored video is older than `months` */
+      channelIds: string[]
+      /** Enabled channels with no stored video — activity unknown */
+      unknownCount: number
+    }
+  | { type: 'channels:importApply'; channelIds: string[]; handles: string[] }
+  | { type: 'channels:importApply:reply'; matched: number; total: number }
   | {
       type: 'videos:fetch'
       mode?: FetchMode
@@ -61,6 +71,8 @@ export type ExtensionMessage =
       sort?: import('./types').SortMode
       minViews?: number
       minVelocity?: number
+      minDurationSec?: number
+      maxDurationSec?: number
     }
   | {
       type: 'videos:query:reply'

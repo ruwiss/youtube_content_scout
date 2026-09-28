@@ -1,4 +1,4 @@
-/* Hallmark · genre: atmospheric · macrostructure: Catalogue · theme: Aurora
+/* Hallmark · genre: atmospheric · macrostructure: Catalogue · theme: Graphite
  * tone: cinematic · nav: N3 side-rail · footer: Ft2 · enrichment: none
  * design-system: design.md · designed-as-app
  * F6 knobs: ratio=16/9 · density=4-up · price=under-name · action=exclude
@@ -17,11 +17,7 @@ body {
   margin: 0;
   min-height: 100%;
   overflow-x: clip;
-  background:
-    radial-gradient(38% 30% at 6% 8%, var(--color-bloom-1) 0%, transparent 70%),
-    radial-gradient(34% 28% at 96% 92%, var(--color-bloom-2) 0%, transparent 68%),
-    var(--color-paper);
-  background-attachment: fixed;
+  background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
   font-size: var(--text-md);
@@ -59,7 +55,7 @@ a:focus-visible {
   gap: var(--space-lg);
   padding: var(--space-md) var(--space-xs);
   border-inline-end: var(--rule);
-  background: var(--color-paper);
+  background: var(--color-paper-2);
   overflow: visible;
 }
 
@@ -480,6 +476,7 @@ a:focus-visible {
   position: relative;
   aspect-ratio: 16 / 9;
   background: var(--color-thumb);
+  border: 1px solid var(--color-line);
   overflow: hidden;
   min-width: 0;
 }
@@ -606,6 +603,11 @@ a:focus-visible {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  transition: color var(--dur-micro) var(--ease-out);
+}
+
+.item:hover .item-title {
+  color: var(--color-accent);
 }
 
 .item-channel {

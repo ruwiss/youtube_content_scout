@@ -24,7 +24,7 @@ export const MIN_FEED_TTL_MS = 0
 export const FETCH_WINDOW_DAYS = 14
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  defaultDays: 7,
+  defaultDays: 3,
   hideShorts: true,
   /** Tuned for ~500–800 channels: high throughput, adaptive backoff on 429. */
   concurrency: 14,
@@ -32,11 +32,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   channelScanTtlMs: 7 * 24 * 60 * 60 * 1000,
   /** Rising content first (views / hour) */
   sortMode: 'velocity',
-  minViews: 0,
+  minViews: 5_000,
   minVelocity: 0,
+  minDurationSec: 300,
+  maxDurationSec: 3600,
 }
 
 export const MIN_VIEWS_PRESETS = [0, 1_000, 5_000, 10_000, 50_000, 100_000] as const
+
+/** Min duration presets (seconds): keep only videos at least this long. */
+export const MIN_DURATION_PRESETS = [0, 300, 600] as const
+/** Max duration presets (seconds): keep only videos at most this long. */
+export const MAX_DURATION_PRESETS = [0, 3600, 7200] as const
 
 
 export const CHECKPOINT_EVERY = 40
