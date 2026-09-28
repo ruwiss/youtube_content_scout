@@ -196,6 +196,30 @@ function parseRelativeOnly(lower: string, now: number): number | null {
     if (ms) return now - ms
   }
 
+  // YouTube compact: "1d ago", "2w ago", "1mo ago", "4h ago", "30m ago"
+  m = lower.match(/(\d+)\s*(mo|sec|min|hr|yr|s|m|h|d|w|y)\s*ago\b/)
+  if (m) {
+    const unit = m[2]
+    const ms =
+      unit === 'mo' ? UNIT_MS.month :
+      unit === 'sec' || unit === 's' ? UNIT_MS.second :
+      unit === 'min' || unit === 'm' ? UNIT_MS.minute :
+      unit === 'hr' || unit === 'h' ? UNIT_MS.hour :
+      unit === 'd' ? UNIT_MS.day :
+      unit === 'w' ? UNIT_MS.week :
+      unit === 'yr' || unit === 'y' ? UNIT_MS.year :
+      0
+    if (ms) return now - Number(m[1]) * ms
+  }
+
+  // Turkish compact: "2 hf. önce", "3 sa. önce", "5 dk. önce"
+  m = lower.match(/(\d+)\s*(sn|dk|sa|gün|gun|hf|hafta|ay|yıl|yil)\.?\s*önce/)
+  if (m) {
+    const unit = m[2] === 'gun' ? 'gün' : m[2] === 'yil' ? 'yıl' : m[2] === 'hf' ? 'hafta' : m[2] === 'sn' ? 'saniye' : m[2]
+    const ms = TR_UNITS[unit]
+    if (ms) return now - Number(m[1]) * ms
+  }
+
   return null
 }
 
@@ -228,13 +252,27 @@ export function parseRelativeDate(
  * Pick the best publish timestamp from candidate strings.
  * Relative phrases win; absolute dates only from short tokens (not titles).
  */
+function dateSpecificity(text: string): number {
+  if (
+    /\b(seconds?|minutes?|hours?|days?|weeks?|months?|years?|saniye|dakika|saat|gün|hafta|yıl)\b/i.test(
+      text,
+    )
+  ) {
+    return 2
+  }
+  if (/ago|önce/.test(text)) return 1
+  return 0
+}
+
 export function pickPublishedAt(
   texts: Array<string | null | undefined>,
   now = Date.now(),
 ): number | null {
   let absolute: number | null = null
-  for (const raw of texts) {
-    if (!raw) continue
+  const ranked = texts
+    .filter((t): t is string => Boolean(t && t.trim()))
+    .sort((a, b) => dateSpecificity(b) - dateSpecificity(a))
+  for (const raw of ranked) {
     const lower = normalizeDateText(raw)
     if (!lower) continue
     const rel = parseRelativeOnly(lower, now)

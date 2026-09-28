@@ -8,7 +8,7 @@ import type {
   SortMode,
   Video,
 } from '../shared/types'
-import { DAY_OPTIONS, MIN_VIEWS_PRESETS, APP_NAME } from '../shared/constants'
+import { DAY_OPTIONS, MIN_VIEWS_PRESETS, APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
 import {
   formatDuration,
   formatLastUpdate,
@@ -34,7 +34,7 @@ import {
 import { VideoThumb } from './VideoThumb'
 
 function send<T = unknown>(msg: ExtensionMessage): Promise<T> {
-  return chrome.runtime.sendMessage(msg) as Promise<T>
+  return chrome.runtime.sendMessage(msg).catch(() => undefined) as Promise<T>
 }
 
 type Tab = 'videos' | 'channels'
@@ -189,6 +189,17 @@ export function App() {
   }, [tab, loadChannels])
 
   useEffect(() => {
+    if (!scanning) return
+    // While scanning, wake the service worker periodically. If it was killed
+    // mid-scan, its recovery picks up the pending result written by the
+    // content script and broadcasts channels:complete.
+    const timer = setInterval(() => {
+      void send({ type: 'channels:status' })
+    }, 10_000)
+    return () => clearInterval(timer)
+  }, [scanning])
+
+  useEffect(() => {
     const listener = (msg: ExtensionMessage) => {
       const ui = t()
       if (msg.type === 'videos:progress') {
@@ -239,9 +250,23 @@ export function App() {
       if (msg.type === 'channels:progress') {
         setScanning(true)
         setScanStatus(msg.progress.status)
+        if (msg.channels?.length) {
+          setTab('channels')
+          setChannels((prev) => {
+            const map = new Map(prev.map((c) => [c.channelId, c]))
+            for (const c of msg.channels ?? []) {
+              const old = map.get(c.channelId)
+              map.set(c.channelId, old ? { ...old, ...c, enabled: old.enabled } : c)
+            }
+            return [...map.values()]
+          })
+        }
       }
       if (msg.type === 'channels:complete') {
         setScanning(false)
+        setTab('channels')
+        setChannelSearch('')
+        setShowErrorsOnly(false)
         setScanStatus(ui.scanSaved(msg.count))
         void loadChannels()
         void send({ type: 'videos:fetch', mode: 'bootstrap' })
@@ -393,6 +418,7 @@ export function App() {
     setActionConfirm(null)
     setError('')
     if (action === 'scan') {
+      chrome.runtime.connect({ name: KEEPALIVE_PORT })
       void send({ type: 'channels:scan' })
       return
     }

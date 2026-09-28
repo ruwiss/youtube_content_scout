@@ -90,6 +90,20 @@ function mergeRss(collected: ParsedVideoItem[], rss: RssVideo[]): void {
     item.publishedAt = r.publishedAt
     if (!item.viewCount && r.viewCount) item.viewCount = r.viewCount
     if (!item.thumbnailUrl && r.thumbnailUrl) item.thumbnailUrl = r.thumbnailUrl
+    if (r.isShort) item.isShort = true
+  }
+  const seen = new Set(collected.map((v) => v.videoId))
+  for (const r of rss) {
+    if (seen.has(r.videoId)) continue
+    collected.push({
+      videoId: r.videoId,
+      title: r.title,
+      publishedAt: r.publishedAt,
+      viewCount: r.viewCount,
+      thumbnailUrl: r.thumbnailUrl,
+      isShort: r.isShort,
+      durationSeconds: null,
+    })
   }
 }
 
@@ -510,11 +524,21 @@ export async function fetchChannelVideosInWindow(
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    // Abort → friendlier
     const friendly =
       msg === 'The user aborted a request.' || msg.includes('AbortError')
         ? t().timeout
         : msg
+    if (!msg.startsWith('RATE_LIMIT')) {
+      const rss = await fetchChannelRss(channel.channelId)
+      if (rss.length) {
+        const collected: ParsedVideoItem[] = []
+        mergeRss(collected, rss)
+        const mapped = mapItems(collected, channel, now, cutoffForDays(FETCH_WINDOW_DAYS, now))
+        if (mapped.length) {
+          return { channelId: channel.channelId, videos: mapped, pages, emptyOk: false }
+        }
+      }
+    }
     return { channelId: channel.channelId, videos: [], pages, error: friendly }
   }
 }

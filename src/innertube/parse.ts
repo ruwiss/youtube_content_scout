@@ -133,6 +133,8 @@ function pickThumb(thumbs: unknown): string {
 function accessibilityLabel(node: unknown): string {
   if (!node || typeof node !== 'object') return ''
   const n = node as Record<string, unknown>
+  if (typeof n.accessibilityLabel === 'string') return n.accessibilityLabel
+  if (typeof n.accessibilityText === 'string') return n.accessibilityText
   const a11y =
     (n.accessibility as { accessibilityData?: { label?: string } } | undefined)?.accessibilityData
       ?.label || (n.accessibilityData as { label?: string } | undefined)?.label

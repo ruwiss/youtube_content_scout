@@ -78,10 +78,17 @@ export type ExtensionMessage =
   | { type: 'settings:set'; settings: Partial<AppSettings> }
   | { type: 'settings:set:reply'; settings: AppSettings }
   | { type: 'ping' }
-  | { type: 'pong' }
+  | { type: 'pong'; version?: string }
   | { type: 'extract:start' }
   | { type: 'extract:progress'; progress: ScanProgress; batch?: Channel[] }
-  | { type: 'extract:complete'; channels: Channel[] }
+  | { type: 'extract:complete'; channels?: Channel[]; channelIds?: string[]; exhaustive?: boolean }
+  | {
+      type: 'extract:browse'
+      body: Record<string, unknown>
+      apiKey: string
+      clientVersion: string
+      visitorData?: string
+    }
   | { type: 'extract:error'; message: string }
   | { type: 'extract:cancel' }
 

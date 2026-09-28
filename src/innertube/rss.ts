@@ -4,6 +4,7 @@ export interface RssVideo {
   publishedAt: number
   viewCount: number
   thumbnailUrl: string
+  isShort: boolean
 }
 
 function decodeXml(s: string): string {
@@ -31,6 +32,7 @@ export function parseChannelRssXml(xml: string): RssVideo[] {
     if (!Number.isFinite(t)) continue
     const titleRaw = block.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? videoId
     const views = Number(block.match(/views=['"](\d+)['"]/)?.[1] ?? 0)
+    const link = block.match(/<link[^>]*href=['"]([^'"]+)['"]/)?.[1] ?? ''
     const thumb =
       block.match(/<media:thumbnail[^>]*url=['"]([^'"]+)['"]/)?.[1] ||
       `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
@@ -43,6 +45,7 @@ export function parseChannelRssXml(xml: string): RssVideo[] {
       thumbnailUrl: thumb.startsWith('http')
         ? thumb
         : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      isShort: /\/shorts\//i.test(link),
     })
   }
   return out

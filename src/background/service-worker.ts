@@ -1,5 +1,5 @@
 import type { ExtensionMessage } from '../shared/messages'
-import { KEEPALIVE_PORT, URLS } from '../shared/constants'
+import { CONTENT_VERSION, KEEPALIVE_PORT, PENDING_SCAN_KEY, URLS } from '../shared/constants'
 import type { Channel, DayWindow, FetchMode, ScanProgress } from '../shared/types'
 import { hydrateLocale, t } from '../shared/i18n'
 import {
@@ -8,14 +8,15 @@ import {
   getMetaNumber,
   getSettings,
   getVideosForEnabledChannels,
-  replaceChannels,
+  mergeUpsertChannels,
+  pruneChannelsNotIn,
   setAllChannelsEnabled,
   setChannelEnabled,
   setChannelsEnabled,
   setMeta,
   setSettings,
   healStoredPublishedAt,
-  upsertChannels,
+  openDb,
 } from '../db/schema'
 import { effectivePublishedAt, filterAndSortVideos } from '../shared/filter-sort'
 import { dedupeChannelName } from '../shared/channel-display'
@@ -27,6 +28,12 @@ import {
   runVideoFetch,
 } from './fetch-runner'
 
+
+chrome.runtime.onInstalled.addListener(() => {
+  void openDb()
+  void mergePendingScanInBackground()
+})
+
 let scanRunning = false
 let scanProgress: ScanProgress | undefined
 let fetchRunning = false
@@ -34,38 +41,161 @@ let repairRunning = false
 let hydrateRunning = false
 let hydrateQueue: string[] = []
 let scanTabId: number | undefined
+let scanWatchdog: ReturnType<typeof setTimeout> | undefined
+
+function clearScanWatchdog(): void {
+  if (scanWatchdog) clearTimeout(scanWatchdog)
+  scanWatchdog = undefined
+}
+
+function armScanWatchdog(): void {
+  clearScanWatchdog()
+  scanWatchdog = setTimeout(() => {
+    void (async () => {
+      if (!scanRunning) return
+      console.info('[ContentScout] scan watchdog fired')
+      const tabId = scanTabId
+      scanRunning = false
+      scanTabId = undefined
+      clearScanWatchdog()
+      if (tabId != null) {
+        chrome.tabs.sendMessage(tabId, { type: 'extract:cancel' }).catch(() => {})
+      }
+      // The content script persists its result to storage before notifying
+      // us. If that notification was lost or our handler stalled, finalize
+      // straight from storage instead of giving up.
+      try {
+        const raw = await chrome.storage.local.get(PENDING_SCAN_KEY)
+        const pending = raw?.[PENDING_SCAN_KEY] as { channels?: Channel[] } | undefined
+        if (pending?.channels?.length) {
+          console.info(
+            '[ContentScout] watchdog: finalizing pending result,',
+            pending.channels.length,
+            'channels',
+          )
+          await handleExtractComplete(pending.channels, undefined, false)
+          return
+        }
+      } catch {
+        /* fall through */
+      }
+      const saved = await getAllChannels()
+      if (saved.length > 0) {
+        broadcast({ type: 'channels:complete', count: saved.length })
+        return
+      }
+      broadcast({ type: 'channels:error', message: t().noChannelsFound })
+    })()
+  }, 90_000)
+}
 
 function broadcast(msg: ExtensionMessage): void {
   chrome.runtime.sendMessage(msg).catch(() => {})
 }
 
-async function openChannelsTab(): Promise<number> {
-  const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/feed/channels*' })
-  if (tabs[0]?.id) {
-    await chrome.tabs.update(tabs[0].id, { active: true })
-    return tabs[0].id
-  }
-  const tab = await chrome.tabs.create({ url: URLS.channelsFeed, active: true })
-  if (!tab.id) throw new Error(t().tabOpenFailed)
-  return tab.id
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
 }
 
-function waitTabComplete(tabId: number): Promise<void> {
+/**
+ * IndexedDB writes must never hang forever — on this machine long Dexie
+ * awaits have stalled the whole scan flow. Reject after `ms` so the caller
+ * can surface an error instead of freezing the UI.
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+    p.then(
+      (v) => {
+        clearTimeout(timer)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(timer)
+        reject(e)
+      },
+    )
+  })
+}
+
+function waitForTab(tabId: number): Promise<void> {
   return new Promise((resolve) => {
+    let settled = false
     const done = () => {
+      if (settled) return
+      settled = true
       chrome.tabs.onUpdated.removeListener(listener)
       resolve()
     }
     const listener = (id: number, info: { status?: string }) => {
       if (id === tabId && info.status === 'complete') done()
     }
-    chrome.tabs.get(tabId).then((t) => {
-      if (t.status === 'complete') done()
-      else chrome.tabs.onUpdated.addListener(listener)
-    })
-    setTimeout(done, 15_000)
+    chrome.tabs.get(tabId).then((tab) => {
+      if (tab.status === 'complete') done()
+    }).catch(() => done())
+    chrome.tabs.onUpdated.addListener(listener)
+    setTimeout(done, 20_000)
   })
 }
+
+/**
+ * Ping the tab and return the content script version it runs, `''` when an
+ * old script (no version in pong) answers, or `null` when nothing answers.
+ */
+async function pingTab(tabId: number): Promise<string | null> {
+  for (let i = 0; i < 20; i++) {
+    try {
+      const res = (await chrome.tabs.sendMessage(tabId, { type: 'ping' })) as
+        | { version?: string }
+        | undefined
+      return res?.version ?? ''
+    } catch {
+      await sleep(400)
+    }
+  }
+  return null
+}
+
+/**
+ * Make sure the tab runs the current content script. Reloads the tab when the
+ * injected script is missing or stale (extension was reloaded while the tab
+ * was already open — the #1 cause of "scan stuck at 0 channels").
+ */
+async function ensureFreshScript(tabId: number): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      try {
+        await chrome.tabs.reload(tabId)
+      } catch {
+        return false
+      }
+      await waitForTab(tabId)
+    } else {
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      if (!tab) return false
+      if (tab.status !== 'complete') await waitForTab(tabId)
+    }
+    await sleep(600)
+    const version = await pingTab(tabId)
+    console.info(`[ContentScout] tab ${tabId} script version:`, version, attempt === 0 ? '' : '(after reload)')
+    if (version === CONTENT_VERSION) return true
+  }
+  return false
+}
+
+async function openChannelsTab(): Promise<number> {
+  const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/feed/channels*' })
+  const existing = tabs.find((tab) => tab.id && !tab.discarded)
+  if (existing?.id) {
+    await chrome.tabs.update(existing.id, { active: true })
+    if (await ensureFreshScript(existing.id)) return existing.id
+  }
+  const tab = await chrome.tabs.create({ url: URLS.channelsFeed, active: true })
+  if (!tab.id) throw new Error(t().tabOpenFailed)
+  if (!(await ensureFreshScript(tab.id))) throw new Error(t().youtubeConnectFailed)
+  return tab.id
+}
+
 async function startChannelScan(): Promise<void> {
   if (scanRunning) return
   scanRunning = true
@@ -76,35 +206,17 @@ async function startChannelScan(): Promise<void> {
   try {
     const tabId = await openChannelsTab()
     scanTabId = tabId
-    await waitTabComplete(tabId)
-    await chrome.tabs.update(tabId, { url: URLS.channelsFeed })
-    await waitTabComplete(tabId)
-
-    let ok = false
-    for (let i = 0; i < 8; i++) {
-      try {
-        await chrome.tabs.sendMessage(tabId, { type: 'ping' })
-        ok = true
-        break
-      } catch {
-        await new Promise((r) => setTimeout(r, 500))
-      }
-    }
-    if (!ok) {
-      await chrome.tabs.reload(tabId)
-      await waitTabComplete(tabId)
-      await new Promise((r) => setTimeout(r, 1000))
-      try {
-        await chrome.tabs.sendMessage(tabId, { type: 'ping' })
-        ok = true
-      } catch {
-        throw new Error(t().youtubeConnectFailed)
-      }
-    }
-
+    console.info('[ContentScout] scan: tab ready, id=' + tabId)
+    scanProgress = { found: 0, status: t().loadingChannels }
+    broadcast({ type: 'channels:progress', progress: scanProgress })
     await chrome.tabs.sendMessage(tabId, { type: 'extract:start' })
+    console.info('[ContentScout] scan: extract:start sent')
+    armScanWatchdog()
   } catch (e) {
+    console.error('[ContentScout] scan failed', e)
     scanRunning = false
+    clearScanWatchdog()
+    scanTabId = undefined
     const message = e instanceof Error ? e.message : String(e)
     broadcast({ type: 'channels:error', message })
   }
@@ -114,25 +226,75 @@ async function handleExtractProgress(
   progress: ScanProgress,
   batch?: Channel[],
 ): Promise<void> {
+  console.info('[ContentScout] progress:', progress.status)
   scanProgress = progress
+  armScanWatchdog()
   if (batch?.length) {
-    await upsertChannels(batch.map((c) => ({ ...c, enabled: c.enabled !== false })))
+    await withTimeout(mergeUpsertChannels(batch), 20_000, 'merge progress batch')
   }
   broadcast({ type: 'channels:progress', progress, channels: batch })
 }
 
-async function handleExtractComplete(channels: Channel[]): Promise<void> {
-  await replaceChannels(channels.map((c) => ({ ...c, enabled: c.enabled !== false })))
+async function handleExtractComplete(
+  channels: Channel[] | undefined,
+  channelIds?: string[],
+  exhaustive?: boolean,
+): Promise<void> {
+  console.info('[ContentScout] extract:complete received,', channels?.length ?? 0, 'channels')
+  if (channels?.length) {
+    await withTimeout(mergeUpsertChannels(channels), 20_000, 'merge complete')
+  }
+  console.info('[ContentScout] extract:complete merged')
+  try {
+    await chrome.storage.local.remove(PENDING_SCAN_KEY)
+  } catch {
+    /* ignore */
+  }
+  const ids = channelIds?.length ? channelIds : (channels ?? []).map((c) => c.channelId)
+  if (exhaustive && ids.length > 0) {
+    await withTimeout(pruneChannelsNotIn(ids), 20_000, 'prune channels')
+  }
+  const count = ids.length || (await getAllChannels()).length
   await setMeta('lastChannelScanAt', Date.now())
   scanRunning = false
-  scanProgress = { found: channels.length, status: t().done }
-  broadcast({ type: 'channels:complete', count: channels.length })
+  scanTabId = undefined
+  clearScanWatchdog()
+  scanProgress = { found: count, status: t().done }
+  console.info('[ContentScout] broadcast channels:complete, count=', count)
+  broadcast({ type: 'channels:complete', count })
 }
 
 async function handleExtractError(message: string): Promise<void> {
   scanRunning = false
+  clearScanWatchdog()
   broadcast({ type: 'channels:error', message })
 }
+
+/**
+ * The content script writes scan results to chrome.storage before notifying
+ * us, so a result survives the service worker being killed or a lost
+ * message. Merge any leftover result into IndexedDB in the background —
+ * never block the scan start on it.
+ */
+async function mergePendingScanInBackground(): Promise<void> {
+  try {
+    const raw = await withTimeout(
+      chrome.storage.local.get(PENDING_SCAN_KEY),
+      10_000,
+      'read pending scan',
+    )
+    const pending = raw?.[PENDING_SCAN_KEY] as { channels?: Channel[] } | undefined
+    if (!pending?.channels?.length) return
+    console.info('[ContentScout] merging pending scan result:', pending.channels.length)
+    await withTimeout(mergeUpsertChannels(pending.channels), 20_000, 'merge pending scan')
+    await chrome.storage.local.remove(PENDING_SCAN_KEY)
+    console.info('[ContentScout] pending scan result merged')
+  } catch (e) {
+    console.error('[ContentScout] pending scan merge failed', e)
+  }
+}
+
+void mergePendingScanInBackground()
 
 async function startVideoFetch(opts: {
   mode?: FetchMode
@@ -207,6 +369,20 @@ async function buildMeta() {
   }
 }
 
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId !== scanTabId || !scanRunning) return
+  scanRunning = false
+  scanTabId = undefined
+  clearScanWatchdog()
+  void getAllChannels().then((saved) => {
+    if (saved.length > 0) {
+      broadcast({ type: 'channels:complete', count: saved.length })
+      return
+    }
+    broadcast({ type: 'channels:error', message: t().noChannelsFound })
+  })
+})
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === KEEPALIVE_PORT) {
     port.onDisconnect.addListener(() => {
@@ -217,8 +393,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
   void (async () => {
-    await hydrateLocale()
     try {
+      await hydrateLocale()
       switch (message.type) {
         case 'dashboard:open': {
           const url = chrome.runtime.getURL('src/dashboard/dashboard.html')
@@ -227,7 +403,8 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break
         }
         case 'channels:scan': {
-          void startChannelScan()
+          void mergePendingScanInBackground()
+          await startChannelScan()
           sendResponse({ ok: true })
           break
         }
@@ -240,10 +417,12 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
             }
           }
           scanRunning = false
+          clearScanWatchdog()
           sendResponse({ ok: true })
           break
         }
         case 'channels:status': {
+          if (!scanRunning) void mergePendingScanInBackground()
           sendResponse({
             type: 'channels:status:reply',
             running: scanRunning,
@@ -286,7 +465,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break
         }
         case 'extract:complete': {
-          await handleExtractComplete(message.channels)
+          await handleExtractComplete(message.channels, message.channelIds, message.exhaustive)
           sendResponse({ ok: true })
           break
         }
@@ -406,7 +585,14 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           sendResponse({ ok: false })
       }
     } catch (e) {
-      sendResponse({ error: e instanceof Error ? e.message : String(e) })
+      const errorMessage = e instanceof Error ? e.message : String(e)
+      if (
+        message.type === 'channels:scan' ||
+        message.type.startsWith('extract:')
+      ) {
+        broadcast({ type: 'channels:error', message: errorMessage })
+      }
+      sendResponse({ error: errorMessage })
     }
   })()
   return true

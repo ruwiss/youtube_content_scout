@@ -121,7 +121,12 @@ export type Messages = {
   sequentialRetry: (n: number) => string
   notOnChannelsPage: string
   loadingChannels: string
+  scanWaiting: string
+  scanWaitingSeconds: (n: number) => string
+  scanTimedOut: string
+  scanNeedYoutube: string
   scrollingChannels: (n: number) => string
+  scanPage: (found: number, total?: number) => string
   notSignedIn: string
   noChannelsFound: string
   channelsFound: (n: number) => string
@@ -260,7 +265,13 @@ const en: Messages = {
   sequentialRetry: (n) => `Sequential deep retry (${n})`,
   notOnChannelsPage: 'You are not on the subscriptions page (/feed/channels).',
   loadingChannels: 'Loading channels…',
+  scanWaiting: 'Request sent. Waiting up to 12s…',
+  scanWaitingSeconds: (n) => `Waiting for YouTube… ${n}s`,
+  scanTimedOut: 'YouTube did not answer. Open youtube.com while signed in, then scan again.',
+  scanNeedYoutube: 'Open youtube.com/feed/channels while signed in, leave that tab open, then scan. No new tab will be opened.',
   scrollingChannels: (n) => `Scrolling… ${n} channels`,
+  scanPage: (found, total) =>
+    total && total > found ? `Loading channels… ${found}/${total}` : `Loading channels… ${found}`,
   notSignedIn: 'You do not appear to be signed in on YouTube. Sign in and try again.',
   noChannelsFound: 'No channels found. Reload the page and try again.',
   channelsFound: (n) => `${n} channels found`,
@@ -400,7 +411,13 @@ const tr: Messages = {
   sequentialRetry: (n) => `Sıralı derin deneme (${n})`,
   notOnChannelsPage: 'Abonelik listesi sayfasında değilsiniz (/feed/channels).',
   loadingChannels: 'Kanallar yükleniyor…',
+  scanWaiting: 'İstek gitti. En fazla 12 sn…',
+  scanWaitingSeconds: (n) => `YouTube cevabı… ${n} sn`,
+  scanTimedOut: 'YouTube cevap vermedi. Giriş yapılı youtube.com açıkken tekrar tara.',
+  scanNeedYoutube: 'youtube.com/feed/channels sekmesini açık bırak, giriş yapılı olsun, sonra tara. Yeni sekme açılmaz.',
   scrollingChannels: (n) => `Kaydırılıyor… ${n} kanal`,
+  scanPage: (found, total) =>
+    total && total > found ? `Kanallar yükleniyor… ${found}/${total}` : `Kanallar yükleniyor… ${found}`,
   notSignedIn: 'YouTube’da giriş yapılmamış görünüyor. Giriş yapıp tekrar deneyin.',
   noChannelsFound: 'Hiç kanal bulunamadı. Sayfayı yenileyip tekrar deneyin.',
   channelsFound: (n) => `${n} kanal bulundu`,

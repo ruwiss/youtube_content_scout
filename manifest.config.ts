@@ -31,7 +31,7 @@ export default defineManifest({
       run_at: 'document_idle',
     },
   ],
-  permissions: ['storage', 'tabs', 'scripting'],
+  permissions: ['storage', 'unlimitedStorage', 'tabs', 'scripting'],
   host_permissions: ['https://www.youtube.com/*'],
   web_accessible_resources: [
     {

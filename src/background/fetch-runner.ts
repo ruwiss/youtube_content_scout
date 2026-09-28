@@ -8,7 +8,6 @@ import {
 import { hydrateLocale, t } from '../shared/i18n'
 import type { Channel, DayWindow, FetchMode, FetchProgress, Video } from '../shared/types'
 import {
-  db,
   getEnabledChannels,
   getSettings,
   getVideosForEnabledChannels,
@@ -16,9 +15,11 @@ import {
   updateChannelFeed,
   remappingChannelVideos,
   replaceChannelVideos,
-  patchVideoPublishedAt,
   patchVideoDurations,
   upsertChannels,
+  applyRssVideos,
+  patchChannel,
+  removeChannel,
 } from '../db/schema'
 import {
   channelsNeedingRefresh,
@@ -70,7 +71,7 @@ async function ensureUcid(channel: Channel): Promise<Channel> {
   await upsertChannels([updated])
   if (channel.channelId !== ucid) {
     await remappingChannelVideos(channel.channelId, ucid)
-    await db.channels.delete(channel.channelId)
+    await removeChannel(channel.channelId)
   }
   return updated
 }
@@ -85,7 +86,7 @@ async function applyMeta(channel: Channel, meta?: { title?: string; avatarUrl?: 
   }
   if (meta.handle && !channel.handle) patch.handle = meta.handle
   if (Object.keys(patch).length) {
-    await db.channels.update(channel.channelId, patch)
+    await patchChannel(channel.channelId, patch)
   }
 }
 
@@ -312,26 +313,47 @@ export function decideFetchMode(
   return 'stale-only'
 }
 
-/** Overlay Atom feed publish times onto videos already in IndexedDB. */
+/** Overlay Atom feed publish times and insert uploads missing from IndexedDB. */
 export async function repairPublishedAtFromRss(): Promise<number> {
   const enabled = await getEnabledChannels()
-  const queue = enabled.filter((c) => c.channelId.startsWith('UC'))
+  const queue = enabled.filter((c) => c.channelId.startsWith('UC') || c.handle || c.channelId.startsWith('@'))
   if (!queue.length) return 0
 
-  const updates: Array<{ videoId: string; publishedAt: number }> = []
+  const now = Date.now()
+  const videos: Video[] = []
   let cursor = 0
   const workers = Math.min(8, queue.length)
 
   async function worker(): Promise<void> {
     while (cursor < queue.length) {
       const channel = queue[cursor++]
-      const rss = await fetchChannelRss(channel.channelId)
-      for (const r of rss) updates.push({ videoId: r.videoId, publishedAt: r.publishedAt })
+      let storeId = channel.channelId
+      let ucid = channel.channelId.startsWith('UC') ? channel.channelId : ''
+      if (!ucid) {
+        const resolved = await ensureUcid(channel)
+        if (!resolved.channelId.startsWith('UC')) continue
+        ucid = resolved.channelId
+        storeId = resolved.channelId
+      }
+      const rss = await fetchChannelRss(ucid)
+      for (const r of rss) {
+        videos.push({
+          videoId: r.videoId,
+          channelId: storeId,
+          channelName: dedupeChannelName(channel.name || channel.channelId),
+          title: r.title,
+          publishedAt: r.publishedAt,
+          viewCount: r.viewCount,
+          thumbnailUrl: r.thumbnailUrl,
+          isShort: r.isShort,
+          fetchedAt: now,
+        })
+      }
     }
   }
 
   await Promise.all(Array.from({ length: workers }, () => worker()))
-  return patchVideoPublishedAt(updates)
+  return applyRssVideos(videos)
 }
 
 /** Fill lengthSeconds via player API for rows that have no duration. */

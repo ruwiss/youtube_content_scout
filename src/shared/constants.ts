@@ -48,6 +48,17 @@ export const BACKOFF_JITTER_MS = [400, 900] as const
 export const MAX_PAGES_PER_CHANNEL = 12
 export const VIDEO_GC_DAYS = 14
 export const KEEPALIVE_PORT = 'yt-hot-subs-keepalive'
+/**
+ * Bumped whenever the content scanner changes. The service worker pings the
+ * tab with this version and reloads the tab when the injected script is stale
+ * (extension reloaded while the YouTube tab was already open).
+ */
+export const CONTENT_VERSION = '3'
+/**
+ * Scan results are written here by the content script before the SW is
+ * notified, so a result survives the service worker being killed mid-scan.
+ */
+export const PENDING_SCAN_KEY = 'pendingScanResult'
 export const MIN_CONCURRENCY = 3
 export const MAX_CONCURRENCY = 18
 

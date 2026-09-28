@@ -23,7 +23,11 @@ export function effectivePublishedAt(
     return v.fetchedAt || 0
   }
   if (p < 1e12) p *= 1000
-  if (v.fetchedAt && p < v.fetchedAt - 21 * DAY_MS) return v.fetchedAt
+  // Only heal absurd parses (year 2008 channel dates, etc). A real "1 month ago"
+  // must stay a month — otherwise the 7-day filter shows old videos as new.
+  const absurd = Date.UTC(2015, 0, 1)
+  if (p < absurd) return v.fetchedAt || p
+  if (v.fetchedAt && p < v.fetchedAt - 3 * 365 * DAY_MS) return v.fetchedAt
   return p
 }
 
