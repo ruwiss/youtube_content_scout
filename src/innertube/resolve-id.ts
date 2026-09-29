@@ -65,7 +65,7 @@ function buildTarget(channelIdOrHandle: string, url?: string): string {
 
 /**
  * Resolve @handle / custom URL to UC… channel id.
- * Uses the user's YouTube cookies (credentials: include) so consent walls are less likely.
+ * Does not send the user's YouTube cookies.
  */
 export async function resolveToUcid(
   channelIdOrHandle: string,
@@ -86,7 +86,7 @@ export async function resolveToUcid(
     const t = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS + 4000)
     try {
       const res = await fetch(`${target}${target.includes('?') ? '&' : '?'}hl=en`, {
-        credentials: 'include',
+        credentials: 'omit',
         signal: ctrl.signal,
         headers: {
           'Accept-Language': 'en',

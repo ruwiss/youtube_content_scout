@@ -66,7 +66,7 @@ function toVideo(item: ParsedVideoItem, channel: Channel, now: number): Video {
     channelId: channel.channelId,
     channelName: dedupeChannelName(channel.name || channel.channelId),
     title: item.title,
-    publishedAt: item.publishedAt && item.publishedAt > 0 ? item.publishedAt : now,
+    publishedAt: item.publishedAt && item.publishedAt > 0 ? item.publishedAt : 0,
     viewCount: item.viewCount,
     thumbnailUrl: normalizeThumbnailUrl(item.videoId, item.thumbnailUrl),
     isShort: item.isShort,
@@ -146,7 +146,7 @@ export async function fetchVideoDurationSeconds(videoId: string): Promise<number
       `${URLS.youtubeOrigin}/watch?v=${encodeURIComponent(videoId)}&hl=en&bpctr=9999999999`,
       {
         method: 'GET',
-        credentials: 'include',
+        credentials: 'omit',
         headers: { 'Accept-Language': 'en' },
       },
       10_000,
@@ -164,7 +164,7 @@ export async function fetchVideoDurationSeconds(videoId: string): Promise<number
       url,
       {
         method: 'POST',
-        credentials: 'include',
+        credentials: 'omit',
         headers: {
           ...browseHeaders(sharedContext),
           Referer: `${URLS.youtubeOrigin}/watch?v=${videoId}`,
@@ -307,8 +307,7 @@ async function htmlVideosPage(
     videosPageUrl(channel),
     {
       method: 'GET',
-      // Extension host permission + user session → better resolve / fewer consent walls
-      credentials: 'include',
+      credentials: 'omit',
       headers: {
         'Accept-Language': 'en',
         'User-Agent':
@@ -412,14 +411,6 @@ export async function fetchChannelVideosInWindow(
     pages = 1
     collected.push(...first.videos)
     let continuation = first.continuation
-
-    // Newest-first page with no parseable dates: keep the page, stop paging.
-    if (collected.length && collected.every((v) => v.publishedAt == null)) {
-      collected.forEach((v, i) => {
-        v.publishedAt = now - i * 3_600_000
-      })
-      continuation = null
-    }
 
     if (first.videos.length && allOlderThan(first.videos, fetchCutoff)) {
       continuation = null
@@ -554,7 +545,7 @@ function mapItems(
   for (const item of items) {
     if (seen.has(item.videoId)) continue
     seen.add(item.videoId)
-    if (item.publishedAt != null && item.publishedAt < fetchCutoff) continue
+    if (item.publishedAt == null || item.publishedAt <= 0 || item.publishedAt < fetchCutoff) continue
     out.push(toVideo(item, channel, now))
   }
   return out

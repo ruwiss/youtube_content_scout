@@ -11,23 +11,21 @@ export function cutoffForDays(days: DayWindow | number, now = Date.now()): numbe
   return now - days * DAY_MS
 }
 
+/** YouTube launched 2005-04-23. Anything earlier is a parse mistake, not a publish time. */
+const YOUTUBE_EPOCH = Date.UTC(2005, 3, 23)
+
 /**
- * Heal stored dates: unix-seconds, zeros, and “year 2020” parse mistakes
- * that are far older than when we actually fetched the row.
+ * Normalize a stored publish time.
+ * Fixes unix-seconds only. Never substitutes fetchedAt — that made years-old
+ * uploads look like they were published when we last synced.
  */
 export function effectivePublishedAt(
   v: Pick<Video, 'publishedAt' | 'fetchedAt'>,
 ): number {
   let p = v.publishedAt
-  if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) {
-    return v.fetchedAt || 0
-  }
+  if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) return 0
   if (p < 1e12) p *= 1000
-  // Only heal absurd parses (year 2008 channel dates, etc). A real "1 month ago"
-  // must stay a month — otherwise the 7-day filter shows old videos as new.
-  const absurd = Date.UTC(2015, 0, 1)
-  if (p < absurd) return v.fetchedAt || p
-  if (v.fetchedAt && p < v.fetchedAt - 3 * 365 * DAY_MS) return v.fetchedAt
+  if (p < YOUTUBE_EPOCH) return 0
   return p
 }
 
@@ -81,8 +79,7 @@ export function filterAndSortVideos(
     .filter((v) => {
       if (!opts.days) return true
       const p = effectivePublishedAt(v)
-      // Unknown/zero date: don't hide — RSS repair fills the real timestamp
-      if (!p) return true
+      if (!p) return false
       return p >= cutoff
     })
     .filter((v) => (opts.hideShorts ? !isLikelyShort(v) : true))

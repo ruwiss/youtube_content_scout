@@ -953,8 +953,12 @@ export function App() {
                             </span>
                           </>
                         ) : null}
-                        {' · '}
-                        {formatRelativeTime(v.publishedAt)}
+                        {v.publishedAt > 0 ? (
+                          <>
+                            {' · '}
+                            {formatRelativeTime(v.publishedAt)}
+                          </>
+                        ) : null}
                       </div>
                     </div>
                   </a>

@@ -101,7 +101,7 @@ export async function fetchChannelMeta(
   const t = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
   try {
     const res = await fetch(`${target}?hl=en`, {
-      credentials: 'include',
+      credentials: 'omit',
       signal: ctrl.signal,
       headers: { 'Accept-Language': 'en' },
       redirect: 'follow',

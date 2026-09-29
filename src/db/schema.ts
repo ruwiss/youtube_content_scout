@@ -428,7 +428,7 @@ export async function getAllVideos(): Promise<Video[]> {
   return readVideosRaw()
 }
 
-/** Fix unix-seconds / zero publishedAt in place. */
+/** Fix unix-seconds in place. Never replace a missing date with fetchedAt. */
 export async function healStoredPublishedAt(): Promise<number> {
   return enqueue(async () => {
     const all = await readVideosRaw()
@@ -436,7 +436,7 @@ export async function healStoredPublishedAt(): Promise<number> {
     const next = all.map((v) => {
       let p = v.publishedAt
       if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0) {
-        p = v.fetchedAt || 0
+        p = 0
       } else if (p < 1e12) {
         p *= 1000
       }
