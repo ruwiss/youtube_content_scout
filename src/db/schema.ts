@@ -2,6 +2,7 @@ import type { AppSettings, Channel, Video } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/constants'
 import { dedupeChannelName } from '../shared/channel-display'
 import { SHORT_MAX_SECONDS, titleLooksLikeShort } from '../shared/parse-helpers'
+import { DAILY_QUOTA_UNITS, pacificDateKey, quotaRemaining } from '../youtube/quota'
 
 export interface MetaRow {
   key: string
@@ -172,6 +173,27 @@ export async function setSettings(partial: Partial<AppSettings>): Promise<AppSet
 export async function getMetaNumber(key: string): Promise<number | undefined> {
   const meta = await readMetaRaw()
   return typeof meta[key] === 'number' ? (meta[key] as number) : undefined
+}
+
+export async function readQuota(now = Date.now()): Promise<{ used: number; remaining: number; day: string }> {
+  const day = pacificDateKey(now)
+  const meta = await readMetaRaw()
+  const used = meta['quotaDay'] === day && typeof meta['quotaUsed'] === 'number' ? (meta['quotaUsed'] as number) : 0
+  return { used, remaining: quotaRemaining(used), day }
+}
+
+export async function addQuotaUnits(units: number, now = Date.now()): Promise<{ used: number; remaining: number; day: string }> {
+  if (!units) return readQuota(now)
+  return enqueue(async () => {
+    const day = pacificDateKey(now)
+    const meta = await readMetaRaw()
+    const prev = meta['quotaDay'] === day && typeof meta['quotaUsed'] === 'number' ? (meta['quotaUsed'] as number) : 0
+    const used = Math.min(DAILY_QUOTA_UNITS, prev + units)
+    meta['quotaDay'] = day
+    meta['quotaUsed'] = used
+    await writeMetaRaw(meta)
+    return { used, remaining: quotaRemaining(used), day }
+  })
 }
 
 export async function setMeta(key: string, value: unknown): Promise<void> {

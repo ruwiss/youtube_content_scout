@@ -160,6 +160,14 @@ export type Messages = {
   velocityUnit: string
   velocityMillions: string
   velocityThousands: string
+  apiKeyLabel: string
+  apiKeyPlaceholder: string
+  refreshNeedsKey: string
+  quotaLabel: (remaining: number) => string
+  quotaTitle: (used: number, remaining: number, cap: number) => string
+  missingApiKey: string
+  invalidApiKey: string
+  quotaExceeded: string
 }
 
 const en: Messages = {
@@ -287,7 +295,7 @@ const en: Messages = {
   done: 'Done',
   channelNotFound: 'Channel not found',
   channelIdUnresolved: 'Could not resolve the channel id',
-  noRecentVideos: 'No videos in the last 7 days',
+  noRecentVideos: 'No videos in the last 14 days',
   timeout: 'Timed out',
   noEnabledChannels: 'No enabled channels. Turn at least one on from the Channels tab.',
   deepRetry: (n) => `Deep retry (${n})`,
@@ -320,6 +328,15 @@ const en: Messages = {
   velocityUnit: '/h',
   velocityMillions: 'M',
   velocityThousands: 'K',
+  apiKeyLabel: 'YouTube API key',
+  apiKeyPlaceholder: 'API key',
+  refreshNeedsKey: 'Add an API key to refresh videos',
+  quotaLabel: (remaining) => `${remaining.toLocaleString('en')} left`,
+  quotaTitle: (used, remaining, cap) =>
+    `${remaining.toLocaleString('en')} of ${cap.toLocaleString('en')} left today. We counted ${used.toLocaleString('en')} units from our calls. Resets at midnight Pacific. This is not Google's live meter.`,
+  missingApiKey: 'YouTube API key is missing. Paste it in the header, then refresh.',
+  invalidApiKey: 'YouTube rejected the API key.',
+  quotaExceeded: 'Daily YouTube Data API quota is used up. It resets at midnight Pacific.',
 }
 
 const tr: Messages = {
@@ -448,7 +465,7 @@ const tr: Messages = {
   done: 'Tamam',
   channelNotFound: 'Kanal bulunamadı',
   channelIdUnresolved: 'Kanal kimliği çözülemedi',
-  noRecentVideos: 'Son 7 günde video yok',
+  noRecentVideos: 'Son 14 günde video yok',
   timeout: 'Zaman aşımı',
   noEnabledChannels: 'Aktif kanal yok. Kanallar sekmesinden en az bir kanal seç.',
   deepRetry: (n) => `Derin yeniden deneme (${n})`,
@@ -481,6 +498,15 @@ const tr: Messages = {
   velocityUnit: '/sa',
   velocityMillions: 'Mn',
   velocityThousands: 'B',
+  apiKeyLabel: 'YouTube API anahtarı',
+  apiKeyPlaceholder: 'API anahtarı',
+  refreshNeedsKey: 'Videoları tazelemek için API anahtarı gir',
+  quotaLabel: (remaining) => `${remaining.toLocaleString('tr')} kaldı`,
+  quotaTitle: (used, remaining, cap) =>
+    `Bugün ${cap.toLocaleString('tr')} birimden ${remaining.toLocaleString('tr')} kaldı. Bizim sayacımız ${used.toLocaleString('tr')} birim harcadı. Pasifik gece yarısı sıfırlanır. Google'ın canlı sayacı değil.`,
+  missingApiKey: 'YouTube API anahtarı yok. Üstteki alana yapıştır, sonra tazele.',
+  invalidApiKey: 'YouTube API anahtarını reddetti.',
+  quotaExceeded: 'Günlük YouTube Data API kotası doldu. Pasifik gece yarısı sıfırlanır.',
 }
 
 const catalogs: Record<Locale, Messages> = { en, tr }

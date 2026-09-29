@@ -9,6 +9,7 @@ import type {
   Video,
 } from '../shared/types'
 import { DAY_OPTIONS, MIN_VIEWS_PRESETS, MIN_DURATION_PRESETS, MAX_DURATION_PRESETS, APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
+import { DAILY_QUOTA_UNITS } from '../youtube/quota'
 import {
   formatDuration,
   formatLastUpdate,
@@ -74,6 +75,7 @@ export function App() {
   const [storedCount, setStoredCount] = useState(0)
   const [inWindowCount, setInWindowCount] = useState(0)
   const [hydrated, setHydrated] = useState(false)
+  const [apiKey, setApiKey] = useState('')
   const didRepairRef = useRef(false)
   const triedDurRef = useRef(new Set<string>())
   const [excludeConfirm, setExcludeConfirm] = useState<
@@ -175,6 +177,7 @@ export function App() {
         setMinViews(settingsRes.settings.minViews ?? 0)
         setMinDur(settingsRes.settings.minDurationSec ?? 0)
         setMaxDur(settingsRes.settings.maxDurationSec ?? 0)
+        setApiKey(settingsRes.settings.youtubeApiKey ?? '')
       }
       if (!cancelled) {
         setHydrated(true)
@@ -223,6 +226,14 @@ export function App() {
       if (msg.type === 'videos:progress') {
         setFetching(true)
         setProgress(msg.progress)
+        if (msg.progress.quotaRemaining != null) {
+          const left = msg.progress.quotaRemaining
+          setMeta((prev) =>
+            prev
+              ? { ...prev, quotaRemaining: left, quotaUsed: DAILY_QUOTA_UNITS - left }
+              : prev,
+          )
+        }
         const label =
           msg.progress.mode === 'errors-only'
             ? ui.bannerRetryingErrors
@@ -458,12 +469,18 @@ export function App() {
       })()
       return
     }
-    void send({ type: 'videos:fetch', force: true, days })
+    void (async () => {
+      await send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
+      await send({ type: 'videos:fetch', force: true, days })
+    })()
   }
 
   const retryErrors = () => {
     setError('')
-    void send({ type: 'videos:fetch', retryErrors: true, days })
+    void (async () => {
+      await send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
+      await send({ type: 'videos:fetch', retryErrors: true, days })
+    })()
   }
 
   const findInactive = () => {
@@ -596,12 +613,27 @@ export function App() {
         <header className="index-head">
           <p className="index-line">{indexLine}</p>
           <div className="index-actions">
+            <input
+              className="search api-key"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={copy.apiKeyLabel}
+              placeholder={copy.apiKeyPlaceholder}
+              value={apiKey}
+              title={apiKey.trim() ? copy.apiKeyLabel : copy.refreshNeedsKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              onBlur={() => {
+                void send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
+              }}
+            />
             {tab === 'videos' ? (
               <>
                 <button
                   className="btn btn-primary"
                   type="button"
-                  disabled={fetching || !meta?.enabledCount}
+                  disabled={fetching || !meta?.enabledCount || !apiKey.trim()}
+                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
                   data-state={fetching ? 'loading' : undefined}
                   onClick={requestRefresh}
                 >
@@ -628,9 +660,15 @@ export function App() {
                 <button
                   className="btn btn-primary"
                   type="button"
-                  disabled={fetching || !meta?.enabledCount}
+                  disabled={fetching || !meta?.enabledCount || !apiKey.trim()}
+                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
                   data-state={fetching ? 'loading' : undefined}
-                  onClick={() => void send({ type: 'videos:fetch', mode: 'stale-only', days })}
+                  onClick={() => {
+                    void (async () => {
+                      await send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
+                      await send({ type: 'videos:fetch', mode: 'stale-only', days })
+                    })()
+                  }}
                 >
                   {copy.syncEnabled}
                 </button>
@@ -810,6 +848,18 @@ export function App() {
             {' · '}
             {copy.refreshHint}
           </span>
+          {apiKey.trim() && meta?.quotaRemaining != null ? (
+            <span
+              className="quota-chip"
+              title={copy.quotaTitle(
+                meta.quotaUsed ?? DAILY_QUOTA_UNITS - meta.quotaRemaining,
+                meta.quotaRemaining,
+                DAILY_QUOTA_UNITS,
+              )}
+            >
+              {copy.quotaLabel(meta.quotaRemaining)}
+            </span>
+          ) : null}
           {(meta?.errorCount || lastErrorCount) > 0 ? (
             <span className="status-warn">
               {copy.errorsLabel} <strong>{meta?.errorCount ?? lastErrorCount}</strong>
@@ -837,7 +887,13 @@ export function App() {
             </div>
             <div className="notice-actions">
               {lastErrorCount > 0 && !fetching ? (
-                <button className="btn btn-primary" type="button" onClick={retryErrors}>
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={!apiKey.trim()}
+                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
+                  onClick={retryErrors}
+                >
                   {copy.retryErrors(lastErrorCount)}
                 </button>
               ) : null}
@@ -894,7 +950,8 @@ export function App() {
                   <button
                     className="btn btn-secondary"
                     type="button"
-                    disabled={!meta?.enabledCount}
+                    disabled={!meta?.enabledCount || !apiKey.trim()}
+                    title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
                     onClick={requestRefresh}
                   >
                     {copy.refresh}

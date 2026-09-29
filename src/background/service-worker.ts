@@ -8,6 +8,7 @@ import {
   getEnabledChannels,
   getMetaNumber,
   getSettings,
+  readQuota,
   getVideosForEnabledChannels,
   mergeUpsertChannels,
   pruneChannelsNotIn,
@@ -365,6 +366,7 @@ async function buildMeta() {
   const channels = await getAllChannels()
   const videos = await getVideosForEnabledChannels()
   const enabled = channels.filter((c) => c.enabled)
+  const quota = await readQuota()
   return {
     lastChannelScanAt: await getMetaNumber('lastChannelScanAt'),
     lastFullFeedSyncAt: await getMetaNumber('lastFullFeedSyncAt'),
@@ -373,6 +375,8 @@ async function buildMeta() {
     enabledCount: enabled.length,
     errorCount: enabled.filter((c) => c.feedStatus === 'error').length,
     videoCount: videos.length,
+    quotaUsed: quota.used,
+    quotaRemaining: quota.remaining,
   }
 }
 

@@ -12,20 +12,20 @@ import {
   getSettings,
   getVideosForEnabledChannels,
   setMeta,
+  addQuotaUnits,
   updateChannelFeed,
   remappingChannelVideos,
   replaceChannelVideos,
   patchVideoDurations,
   upsertChannels,
   applyRssVideos,
-  patchChannel,
   removeChannel,
 } from '../db/schema'
 import {
   channelsNeedingRefresh,
-  fetchChannelVideosInWindow,
   fetchVideoDurationSeconds,
 } from '../innertube/client'
+import { fetchChannelViaDataApi } from '../youtube/data-api'
 import { fetchChannelRss } from '../innertube/rss'
 import { resolveToUcid } from '../innertube/resolve-id'
 import { dedupeChannelName } from '../shared/channel-display'
@@ -76,20 +76,6 @@ async function ensureUcid(channel: Channel): Promise<Channel> {
   return updated
 }
 
-async function applyMeta(channel: Channel, meta?: { title?: string; avatarUrl?: string; handle?: string }) {
-  if (!meta) return
-  const patch: Partial<Channel> = {}
-  if (meta.avatarUrl && !channel.avatarUrl) patch.avatarUrl = meta.avatarUrl
-  if (meta.avatarUrl && channel.avatarUrl?.startsWith('data:')) patch.avatarUrl = meta.avatarUrl
-  if (meta.title && (channel.name === channel.channelId || channel.name.length < 2)) {
-    patch.name = dedupeChannelName(meta.title)
-  }
-  if (meta.handle && !channel.handle) patch.handle = meta.handle
-  if (Object.keys(patch).length) {
-    await patchChannel(channel.channelId, patch)
-  }
-}
-
 function pickQueue(
   enabled: Channel[],
   mode: FetchMode,
@@ -104,25 +90,37 @@ function pickQueue(
 
 async function processChannel(
   channel: Channel,
-  days: DayWindow,
+  apiKey: string,
   deep: boolean,
-): Promise<{ error?: string; rateLimited?: boolean }> {
+): Promise<{ error?: string; rateLimited?: boolean; quotaRemaining?: number; stop?: boolean }> {
+  void deep
   try {
     const resolved = await ensureUcid(channel)
-    const result = await fetchChannelVideosInWindow(resolved, days, Date.now(), { deep })
-    if (result.videos.length) {
+    const result = await fetchChannelViaDataApi(resolved, apiKey, Date.now(), () => {})
+    const quota = result.units ? await addQuotaUnits(result.units) : undefined
+    if (!result.error) {
       await replaceChannelVideos(resolved.channelId, result.videos)
     }
-    await applyMeta(resolved, result.meta)
 
-    const rateLimited = Boolean(result.error?.startsWith('RATE_LIMIT'))
+    const rateLimited = Boolean(result.rateLimited || result.error?.startsWith('RATE_LIMIT'))
+    if (result.fatal === 'quota' || result.fatal === 'key') {
+      await updateChannelFeed(resolved.channelId, {
+        feedStatus: 'error',
+        feedError: result.error,
+      })
+      return {
+        error: result.error,
+        quotaRemaining: quota?.remaining,
+        stop: true,
+      }
+    }
 
     if (rateLimited) {
       await updateChannelFeed(resolved.channelId, {
         feedStatus: 'error',
         feedError: result.error,
       })
-      return { error: result.error, rateLimited: true }
+      return { error: result.error, rateLimited: true, quotaRemaining: quota?.remaining }
     }
 
     // Soft success: reachable (with or without recent videos)
@@ -132,7 +130,7 @@ async function processChannel(
         feedStatus: 'ok',
         feedError: result.videos.length ? undefined : t().noRecentVideos,
       })
-      return {}
+      return { quotaRemaining: quota?.remaining }
     }
 
     await updateChannelFeed(resolved.channelId, {
@@ -140,7 +138,7 @@ async function processChannel(
       feedStatus: 'error',
       feedError: result.error,
     })
-    return { error: result.error, rateLimited: false }
+    return { error: result.error, rateLimited: false, quotaRemaining: quota?.remaining }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     const rateLimited = msg.startsWith('RATE_LIMIT') || /429|503/.test(msg)
@@ -163,9 +161,12 @@ export async function runVideoFetch(
   days: DayWindow,
   onProgress: ProgressCb,
 ): Promise<{ videos: Video[]; progress: FetchProgress; fromCache: boolean }> {
+  void days
   cancelRequested = false
   await hydrateLocale()
   const settings = await getSettings()
+  const apiKey = settings.youtubeApiKey?.trim() || ''
+  if (!apiKey) throw new Error(t().missingApiKey)
   const enabled = await getEnabledChannels()
 
   if (!enabled.length) {
@@ -206,7 +207,7 @@ export async function runVideoFetch(
   }
   onProgress({ ...progress })
 
-  await runPool(queue, days, progress, onProgress, deep)
+  await runPool(queue, apiKey, progress, onProgress, deep)
 
   // Auto deep-retry remaining errors (once) after normal modes
   if (!cancelRequested && mode !== 'errors-only') {
@@ -219,7 +220,7 @@ export async function runVideoFetch(
       progress.currentChannel = t().deepRetry(retry.length)
       onProgress({ ...progress })
       activeConcurrency = 3
-      await runPool(retry, days, progress, onProgress, true)
+      await runPool(retry, apiKey, progress, onProgress, true)
     }
   } else if (!cancelRequested && mode === 'errors-only') {
     // Second sequential pass for stubborn failures
@@ -229,7 +230,7 @@ export async function runVideoFetch(
       progress.currentChannel = t().sequentialRetry(still.length)
       onProgress({ ...progress })
       activeConcurrency = 1
-      await runPool(still, days, progress, onProgress, true)
+      await runPool(still, apiKey, progress, onProgress, true)
     }
   }
 
@@ -246,7 +247,7 @@ export async function runVideoFetch(
 
 async function runPool(
   queue: Channel[],
-  days: DayWindow,
+  apiKey: string,
   progress: FetchProgress,
   onProgress: ProgressCb,
   deep: boolean,
@@ -268,7 +269,9 @@ async function runPool(
       // Deep retries: small pause between channels to avoid burst 429
       if (deep) await sleep(jitter(200, 500))
 
-      const result = await processChannel(channel, days, deep)
+      const result = await processChannel(channel, apiKey, deep)
+      if (result.quotaRemaining != null) progress.quotaRemaining = result.quotaRemaining
+      if (result.stop) requestFetchCancel()
 
       if (result.rateLimited) {
         rateLimitHits++

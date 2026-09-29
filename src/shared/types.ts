@@ -55,6 +55,8 @@ export interface AppSettings {
   minDurationSec?: number
   /** Hide videos longer than this (seconds). 0 = off. Unknown duration stays. */
   maxDurationSec?: number
+  /** YouTube Data API v3 key. Empty disables video refresh. */
+  youtubeApiKey?: string
 }
 
 export interface ScanProgress {
@@ -70,6 +72,7 @@ export interface FetchProgress {
   currentChannel?: string
   /** Adaptive workers currently used */
   concurrency?: number
+  quotaRemaining?: number
 }
 
 export interface MetaInfo {
@@ -80,4 +83,7 @@ export interface MetaInfo {
   enabledCount: number
   errorCount: number
   videoCount: number
+  /** Units we recorded today against the default 10,000 cap. */
+  quotaUsed?: number
+  quotaRemaining?: number
 }

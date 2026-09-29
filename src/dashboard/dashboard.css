@@ -288,6 +288,19 @@ a:focus-visible {
   cursor: not-allowed;
 }
 
+.api-key {
+  width: 11rem;
+  min-width: 8rem;
+  font-family: var(--font-outlier);
+  font-size: var(--text-xs);
+}
+
+.quota-chip {
+  cursor: help;
+  border-bottom: 1px dotted var(--color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .toggle {
   display: inline-flex;
   align-items: center;
