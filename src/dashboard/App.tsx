@@ -76,6 +76,8 @@ export function App() {
   const [inWindowCount, setInWindowCount] = useState(0)
   const [hydrated, setHydrated] = useState(false)
   const [apiKey, setApiKey] = useState('')
+  const apiKeyRef = useRef('')
+  apiKeyRef.current = apiKey
   const didRepairRef = useRef(false)
   const triedDurRef = useRef(new Set<string>())
   const [excludeConfirm, setExcludeConfirm] = useState<
@@ -137,7 +139,7 @@ export function App() {
           .filter((v) => !(v.durationSeconds && v.durationSeconds > 0))
           .map((v) => v.videoId)
           .filter((id) => !triedDurRef.current.has(id))
-        if (missingDur.length) {
+        if (missingDur.length && apiKeyRef.current.trim()) {
           const batch = missingDur.slice(0, 80)
           for (const id of batch) triedDurRef.current.add(id)
           setBanner(t().bannerReadingDurations(missingDur.length))

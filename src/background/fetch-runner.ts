@@ -21,11 +21,8 @@ import {
   applyRssVideos,
   removeChannel,
 } from '../db/schema'
-import {
-  channelsNeedingRefresh,
-  fetchVideoDurationSeconds,
-} from '../innertube/client'
-import { fetchChannelViaDataApi } from '../youtube/data-api'
+import { channelsNeedingRefresh } from '../innertube/client'
+import { fetchChannelViaDataApi, fetchDurationsViaDataApi } from '../youtube/data-api'
 import { fetchChannelRss } from '../innertube/rss'
 import { resolveToUcid } from '../innertube/resolve-id'
 import { dedupeChannelName } from '../shared/channel-display'
@@ -359,22 +356,14 @@ export async function repairPublishedAtFromRss(): Promise<number> {
   return applyRssVideos(videos)
 }
 
-/** Fill lengthSeconds via player API for rows that have no duration. */
+/** Fill missing durations via videos.list. Does not open watch pages. */
 export async function hydrateVideoDurations(videoIds: string[]): Promise<number> {
   const unique = [...new Set(videoIds.filter(Boolean))].slice(0, 80)
   if (!unique.length) return 0
-  const updates: Array<{ videoId: string; durationSeconds: number }> = []
-  let cursor = 0
-  const workers = Math.min(4, unique.length)
-
-  async function worker(): Promise<void> {
-    while (cursor < unique.length) {
-      const id = unique[cursor++]
-      const d = await fetchVideoDurationSeconds(id)
-      if (d != null) updates.push({ videoId: id, durationSeconds: d })
-    }
-  }
-
-  await Promise.all(Array.from({ length: workers }, () => worker()))
-  return patchVideoDurations(updates)
+  const apiKey = (await getSettings()).youtubeApiKey?.trim() || ''
+  if (!apiKey) return 0
+  const result = await fetchDurationsViaDataApi(unique, apiKey)
+  if (result.units) await addQuotaUnits(result.units)
+  if (!result.durations.length) return 0
+  return patchVideoDurations(result.durations)
 }

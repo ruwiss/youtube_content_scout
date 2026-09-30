@@ -179,6 +179,57 @@ async function fillStats(
   return { stats }
 }
 
+/** Durations for existing rows. One videos.list call per 50 ids. */
+export async function fetchDurationsViaDataApi(
+  videoIds: string[],
+  apiKey: string,
+  spend: Spend = () => {},
+): Promise<{
+  durations: Array<{ videoId: string; durationSeconds: number }>
+  units: number
+  fatal?: ApiFatal
+  error?: string
+}> {
+  const key = apiKey.trim()
+  const ids = [...new Set(videoIds.filter(Boolean))]
+  if (!key) return { durations: [], units: 0, fatal: 'key', error: t().missingApiKey }
+  if (!ids.length) return { durations: [], units: 0 }
+  let units = 0
+  const count: Spend = (n) => {
+    units += n
+    spend(n)
+  }
+  const durations: Array<{ videoId: string; durationSeconds: number }> = []
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50).join(',')
+    const { status, json, reason } = await apiGet(
+      'videos',
+      { part: 'contentDetails', id: batch, maxResults: '50' },
+      key,
+      count,
+    )
+    const fatal = fatalOf(reason)
+    if (fatal) {
+      return {
+        durations,
+        units,
+        fatal,
+        error: fatal === 'quota' ? t().quotaExceeded : t().invalidApiKey,
+      }
+    }
+    if (status !== 200) return { durations, units, error: scrub(`HTTP ${status}`) }
+    const body = json as {
+      items?: Array<{ id?: string; contentDetails?: { duration?: string } }>
+    }
+    for (const row of body.items ?? []) {
+      const duration = parseIsoDuration(row.contentDetails?.duration)
+      if (!row.id || duration == null || duration <= 0) continue
+      durations.push({ videoId: row.id, durationSeconds: duration })
+    }
+  }
+  return { durations, units }
+}
+
 export async function fetchChannelViaDataApi(
   channel: Channel,
   apiKey: string,
