@@ -20,7 +20,7 @@ export function FilterGroup({ label, children }: { label: string; children: Reac
   )
 }
 
-interface SegOption<T> {
+export interface SegOption<T> {
   id: T
   label: string
   title?: string
@@ -74,29 +74,52 @@ export function DayButtons({
   )
 }
 
-export function SortButtons({
+/** Every sort mode with its label and explanation, in display order. */
+export function sortOptions(): Array<SegOption<SortMode>> {
+  const copy = t()
+  return [
+    { id: 'velocity', label: copy.sortVelocity, title: copy.sortVelocityTitle },
+    { id: 'views', label: copy.sortViews, title: copy.sortViewsTitle },
+    { id: 'newest', label: copy.sortNewest, title: copy.sortNewestTitle },
+    { id: 'outlier', label: copy.sortOutlier, title: copy.sortOutlierTitle },
+    { id: 'subRatio', label: copy.sortSubRatio, title: copy.sortSubRatioTitle },
+    { id: 'momentum', label: copy.sortMomentum, title: copy.sortMomentumTitle },
+  ]
+}
+
+/** Compact labelled native select — one control instead of a long button row. */
+export function SelectField<T extends string>({
+  label,
   value,
+  options,
   onPick,
 }: {
-  value: SortMode
-  onPick: (s: SortMode) => void
+  label: string
+  value: T
+  options: Array<SegOption<T>>
+  onPick: (v: T) => void
 }) {
-  const copy = t()
+  const current = options.find((o) => o.id === value)
   return (
-    <Seg
-      value={value}
-      onPick={onPick}
-      aria={copy.sortAria}
-      options={[
-        { id: 'velocity', label: copy.sortVelocity, title: copy.sortVelocityTitle },
-        { id: 'views', label: copy.sortViews, title: copy.sortViewsTitle },
-        { id: 'newest', label: copy.sortNewest, title: copy.sortNewestTitle },
-        { id: 'outlier', label: copy.sortOutlier, title: copy.sortOutlierTitle },
-        { id: 'subRatio', label: copy.sortSubRatio, title: copy.sortSubRatioTitle },
-        { id: 'momentum', label: copy.sortMomentum, title: copy.sortMomentumTitle },
-      ]}
-    />
+    <label className="select-field" title={current?.title}>
+      <span className="select-label">{label}</span>
+      <select
+        className="select"
+        value={value}
+        onChange={(e) => onPick(e.target.value as T)}
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
   )
+}
+
+export function SortSelect({ value, onPick }: { value: SortMode; onPick: (s: SortMode) => void }) {
+  return <SelectField label={t().labelSort} value={value} options={sortOptions()} onPick={onPick} />
 }
 
 export function MinViewsGroup({ value, onPick }: { value: number; onPick: (n: number) => void }) {
@@ -163,7 +186,8 @@ export function DurationGroup({
   )
 }
 
-export function ViewGroup({ value, onPick }: { value: VideoView; onPick: (v: VideoView) => void }) {
+/** Feed / Saved / Hidden as underlined text tabs. */
+export function ViewTabs({ value, onPick }: { value: VideoView; onPick: (v: VideoView) => void }) {
   const copy = t()
   const labels: Record<VideoView, string> = {
     feed: copy.viewFeed,
@@ -171,14 +195,19 @@ export function ViewGroup({ value, onPick }: { value: VideoView; onPick: (v: Vid
     hidden: copy.viewHidden,
   }
   return (
-    <FilterGroup label={copy.labelView}>
-      <Seg
-        value={value}
-        onPick={onPick}
-        aria={copy.viewAria}
-        options={VIDEO_VIEWS.map((v) => ({ id: v, label: labels[v] }))}
-      />
-    </FilterGroup>
+    <div className="view-tabs" role="group" aria-label={copy.viewAria}>
+      {VIDEO_VIEWS.map((v) => (
+        <button
+          key={v}
+          type="button"
+          className={`view-tab ${value === v ? 'is-active' : ''}`}
+          aria-pressed={value === v}
+          onClick={() => onPick(v)}
+        >
+          {labels[v]}
+        </button>
+      ))}
+    </div>
   )
 }
 

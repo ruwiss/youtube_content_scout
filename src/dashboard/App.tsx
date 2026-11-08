@@ -32,17 +32,8 @@ import { PagedCatalogue } from './PagedCatalogue'
 import { ChannelListRow, normalizeTags } from './ChannelListRow'
 import { SettingsPanel } from './SettingsPanel'
 import { ConfirmDialog, QuotaEstimateLine, type QuotaEstimateData } from './ConfirmDialog'
-import {
-  DayButtons,
-  DurationGroup,
-  FilterGroup,
-  MinViewsGroup,
-  Seg,
-  SortButtons,
-  TagGroup,
-  VelocityGroup,
-  ViewGroup,
-} from './FilterControls'
+import { FilterGroup, Seg, SelectField } from './FilterControls'
+import { Caret, Menu, VideoToolbar } from './VideoToolbar'
 import {
   CHANNEL_SORTS,
   NEUTRAL_FILTERS,
@@ -50,7 +41,7 @@ import {
   type ChannelSortMode,
   type VideoFilters,
 } from './presets'
-import { exportChannelBackup, exportVideos, parseChannelBackup } from './export'
+import { exportChannelBackup, parseChannelBackup } from './export'
 
 type Tab = 'videos' | 'channels' | 'custom'
 type ActionConfirm = 'scan' | 'refresh' | 'import' | 'custom'
@@ -76,6 +67,7 @@ export function App() {
   const [channelSort, setChannelSort] = useState<ChannelSortMode>('name')
   const [showErrorsOnly, setShowErrorsOnly] = useState(false)
   const [bulkTagOpen, setBulkTagOpen] = useState(false)
+  const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkTagDraft, setBulkTagDraft] = useState('')
   const [videos, setVideos] = useState<VideoRow[]>([])
   const [channels, setChannels] = useState<ChannelRow[]>([])
@@ -734,6 +726,7 @@ export function App() {
       : ''
 
   const keyHint = hasKey ? undefined : copy.refreshNeedsKey
+  const errCount = meta?.errorCount || lastErrorCount
   const videosResetKey = JSON.stringify(params)
   const customResetKey = JSON.stringify([
     custom.days,
@@ -746,26 +739,12 @@ export function App() {
     custom.searchInput.trim(),
   ])
 
-  const searchBox = (
-    value: string,
-    onChange: (v: string) => void,
-    placeholder: string,
-  ) => (
-    <input
-      className="search"
-      placeholder={placeholder}
-      aria-label={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
-  )
-
-  const shortsToggle = (hidden: boolean, setHidden: (v: boolean) => void) => (
-    <label className="toggle">
-      <input type="checkbox" checked={!hidden} onChange={(e) => setHidden(!e.target.checked)} />
-      {copy.shorts}
-    </label>
-  )
+  // One-off status notes ("durations written", "list ready") fade out on their own.
+  useEffect(() => {
+    if (!banner || fetching) return
+    const timer = setTimeout(() => setBanner(''), 8000)
+    return () => clearTimeout(timer)
+  }, [banner, fetching])
 
   return (
     <div className="app">
@@ -819,10 +798,65 @@ export function App() {
 
       <div className="stage">
         <header className="index-head">
-          <p className="index-line">{indexLine}</p>
+          <div className="index-titles">
+            <p className="index-line">{indexLine}</p>
+            {tab !== 'custom' ? (
+              <p className="status-line">
+                <span title={copy.refreshHint}>
+                  {copy.syncedPrefix}{' '}
+                  <strong>
+                    {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
+                  </strong>
+                </span>
+                {!hasKey ? (
+                  <button type="button" className="link-btn" onClick={() => setSettingsOpen(true)}>
+                    {copy.settingsSetKey}
+                  </button>
+                ) : null}
+                {hasKey && meta?.quotaRemaining != null ? (
+                  <span
+                    className="quota-chip"
+                    title={copy.quotaTitle(
+                      meta.quotaUsed ?? DAILY_QUOTA_UNITS - meta.quotaRemaining,
+                      meta.quotaRemaining,
+                      DAILY_QUOTA_UNITS,
+                    )}
+                  >
+                    {copy.quotaShort(meta.quotaRemaining)}
+                  </span>
+                ) : null}
+                {errCount > 0 ? (
+                  <span className="status-warn">
+                    {copy.errorsLabel} <strong>{errCount}</strong>
+                    {!fetching ? (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={!hasKey}
+                        title={keyHint ?? copy.retryErrors(errCount)}
+                        onClick={retryErrors}
+                      >
+                        {copy.retryShort}
+                      </button>
+                    ) : null}
+                  </span>
+                ) : null}
+                {banner && !fetching ? <span className="status-note">{banner}</span> : null}
+              </p>
+            ) : null}
+          </div>
           <div className="index-actions">
             {tab === 'videos' ? (
               <>
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  disabled={scanning}
+                  data-state={scanning ? 'loading' : undefined}
+                  onClick={requestScan}
+                >
+                  {scanning ? copy.scanning : copy.scanSubs}
+                </button>
                 <button
                   className="btn btn-primary"
                   type="button"
@@ -833,40 +867,23 @@ export function App() {
                 >
                   {fetching ? copy.refreshing : copy.refresh}
                 </button>
-                <button
-                  className="btn btn-ghost"
-                  type="button"
-                  disabled={scanning}
-                  data-state={scanning ? 'loading' : undefined}
-                  onClick={requestScan}
-                >
-                  {scanning ? copy.scanning : copy.scanSubs}
-                </button>
               </>
             ) : tab === 'channels' ? (
-              <>
-                <button className="btn btn-ghost" type="button" onClick={() => setAll(true)}>
-                  {copy.enableAll}
-                </button>
-                <button className="btn btn-ghost" type="button" onClick={() => setAll(false)}>
-                  {copy.disableAll}
-                </button>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  disabled={fetching || !meta?.enabledCount || !hasKey}
-                  title={keyHint}
-                  data-state={fetching ? 'loading' : undefined}
-                  onClick={() => {
-                    void (async () => {
-                      await send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
-                      await send({ type: 'videos:fetch', mode: 'stale-only', days })
-                    })()
-                  }}
-                >
-                  {copy.syncEnabled}
-                </button>
-              </>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={fetching || !meta?.enabledCount || !hasKey}
+                title={keyHint}
+                data-state={fetching ? 'loading' : undefined}
+                onClick={() => {
+                  void (async () => {
+                    await send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
+                    await send({ type: 'videos:fetch', mode: 'stale-only', days })
+                  })()
+                }}
+              >
+                {copy.syncEnabled}
+              </button>
             ) : (
               <button
                 className="btn btn-primary"
@@ -892,82 +909,47 @@ export function App() {
         </header>
 
         {tab === 'videos' ? (
-          <div className="filter-band">
-            <ViewGroup value={view} onPick={setView} />
-            <FilterGroup label={copy.labelPeriod}>
-              <DayButtons value={days} onPick={setDays} />
-            </FilterGroup>
-            <FilterGroup label={copy.labelSort}>
-              <SortButtons value={sortMode} onPick={setSortMode} />
-            </FilterGroup>
-            <MinViewsGroup value={minViews} onPick={setMinViews} />
-            <VelocityGroup value={minVelocity} onPick={setMinVelocity} />
-            <DurationGroup minDur={minDur} maxDur={maxDur} onMin={setMinDur} onMax={setMaxDur} />
-            <TagGroup tags={allTags} value={tag} onPick={setTag} />
-
-            <div className="filter-tail">
-              {searchBox(searchInput, setSearchInput, copy.searchVideos)}
-              {shortsToggle(hideShorts, setHideShorts)}
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={hideWatched}
-                  onChange={(e) => setHideWatched(e.target.checked)}
-                />
-                {copy.hideWatched}
-              </label>
-            </div>
-            <div className="filter-tail filter-end">
-              {activeFilters > 0 ? (
-                <span className="filter-active" role="status">
-                  {copy.filtersActive(activeFilters)}
-                  <button type="button" className="link-btn" onClick={resetFilters}>
-                    {copy.filtersReset}
-                  </button>
-                </span>
-              ) : null}
-              <button
-                className="btn btn-ghost"
-                type="button"
-                disabled={!videos.length}
-                onClick={() => exportVideos(videos, 'csv')}
-              >
-                {copy.exportCsv}
-              </button>
-              <button
-                className="btn btn-ghost"
-                type="button"
-                disabled={!videos.length}
-                onClick={() => exportVideos(videos, 'json')}
-              >
-                {copy.exportJson}
-              </button>
-            </div>
-          </div>
+          <VideoToolbar
+            view={view}
+            onView={setView}
+            days={days}
+            onDays={setDays}
+            sort={sortMode}
+            onSort={setSortMode}
+            search={searchInput}
+            onSearch={setSearchInput}
+            minViews={minViews}
+            onMinViews={setMinViews}
+            minVelocity={minVelocity}
+            onMinVelocity={setMinVelocity}
+            minDur={minDur}
+            onMinDur={setMinDur}
+            maxDur={maxDur}
+            onMaxDur={setMaxDur}
+            hideShorts={hideShorts}
+            onHideShorts={setHideShorts}
+            hideWatched={hideWatched}
+            onHideWatched={setHideWatched}
+            tags={allTags}
+            tag={tag}
+            onTag={setTag}
+            exportRows={videos}
+          />
         ) : tab === 'channels' ? (
-          <div className="filter-band">
-            <div className="filter-tail">
-              {searchBox(channelSearch, setChannelSearch, copy.searchChannels)}
-              <label className="toggle">
-                <input
-                  type="checkbox"
-                  checked={showErrorsOnly}
-                  onChange={(e) => setShowErrorsOnly(e.target.checked)}
-                />
-                {copy.errorsOnly}
-              </label>
-              <button className="btn btn-secondary" type="button" onClick={() => setFiltered(true)}>
-                {copy.enableVisible}
-              </button>
-              <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
-                {copy.disableVisible}
-              </button>
-            </div>
-            <FilterGroup label={copy.labelChannelSort}>
-              <Seg
+          <section className="toolbar" aria-label={copy.searchChannels}>
+            <div className="toolbar-row">
+              <input
+                className="search toolbar-search"
+                type="search"
+                placeholder={copy.searchChannels}
+                aria-label={copy.searchChannels}
+                value={channelSearch}
+                onChange={(e) => setChannelSearch(e.target.value)}
+              />
+              <SelectField
+                label={copy.labelChannelSort}
                 value={channelSort}
                 onPick={setChannelSort}
-                aria={copy.channelSortAria}
                 options={CHANNEL_SORTS.map((id) => ({
                   id,
                   label:
@@ -980,176 +962,173 @@ export function App() {
                           : copy.channelSortSubscribers,
                 }))}
               />
-            </FilterGroup>
-            <FilterGroup label={copy.labelInactive}>
-              <Seg
-                value={inactiveMonths}
-                onPick={setInactiveMonths}
-                aria={copy.inactiveAria}
-                options={[3, 6, 12].map((m) => ({ id: m, label: copy.inactiveMonthsLabel(m) }))}
-              />
-              <button className="btn btn-secondary" type="button" onClick={findInactive}>
-                {copy.disableInactive}
-              </button>
-            </FilterGroup>
-            <FilterGroup label={copy.labelTag}>
-              {bulkTagOpen ? (
-                <form
-                  className="bulk-tag"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    void applyBulkTag()
-                  }}
-                >
-                  <input
-                    className="search"
-                    autoFocus
-                    value={bulkTagDraft}
-                    maxLength={32}
-                    placeholder={copy.tagBulkPlaceholder}
-                    aria-label={copy.tagBulkPlaceholder}
-                    onChange={(e) => setBulkTagDraft(e.target.value)}
-                  />
-                  <button
-                    className="btn btn-primary"
-                    type="submit"
-                    disabled={!bulkTagDraft.trim() || !filteredChannels.length}
-                  >
-                    {copy.tagBulkApply(filteredChannels.length)}
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    type="button"
-                    onClick={() => {
-                      setBulkTagOpen(false)
-                      setBulkTagDraft('')
-                    }}
-                  >
-                    {copy.dismiss}
-                  </button>
-                </form>
-              ) : (
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={showErrorsOnly}
+                  onChange={(e) => setShowErrorsOnly(e.target.checked)}
+                />
+                {copy.errorsOnly}
+              </label>
+              <div className="toolbar-end">
                 <button
-                  className="btn btn-secondary"
                   type="button"
-                  disabled={!filteredChannels.length}
-                  onClick={() => setBulkTagOpen(true)}
+                  className={`btn btn-secondary filter-toggle ${bulkOpen ? 'is-open' : ''}`}
+                  aria-expanded={bulkOpen}
+                  onClick={() => setBulkOpen((v) => !v)}
                 >
-                  {copy.tagVisible}
+                  {copy.bulkActions}
+                  <Caret />
                 </button>
-              )}
-            </FilterGroup>
-            <div className="filter-tail filter-end">
-              <button className="btn btn-ghost" type="button" onClick={exportActive}>
-                {copy.exportActive}
-              </button>
-              <button
-                className="btn btn-ghost"
-                type="button"
-                onClick={() => importFileRef.current?.click()}
-              >
-                {copy.importActive}
-              </button>
-              <input
-                ref={importFileRef}
-                type="file"
-                accept="application/json,.json"
-                style={{ display: 'none' }}
-                onChange={(e) => void onImportFile(e)}
-              />
+                <Menu label={copy.exportMenu}>
+                  {(close) => (
+                    <>
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          exportActive()
+                          close()
+                        }}
+                      >
+                        {copy.exportActive}
+                      </button>
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          importFileRef.current?.click()
+                          close()
+                        }}
+                      >
+                        {copy.importActive}
+                      </button>
+                    </>
+                  )}
+                </Menu>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  style={{ display: 'none' }}
+                  onChange={(e) => void onImportFile(e)}
+                />
+              </div>
             </div>
-          </div>
+            {bulkOpen ? (
+              <div className="filter-panel">
+                <div className="filter-panel-toggles">
+                  <button className="btn btn-secondary" type="button" onClick={() => setFiltered(true)}>
+                    {copy.enableVisible}
+                  </button>
+                  <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
+                    {copy.disableVisible}
+                  </button>
+                  <button className="btn btn-ghost" type="button" onClick={() => setAll(true)}>
+                    {copy.enableAll}
+                  </button>
+                  <button className="btn btn-ghost" type="button" onClick={() => setAll(false)}>
+                    {copy.disableAll}
+                  </button>
+                </div>
+                <FilterGroup label={copy.labelInactive}>
+                  <Seg
+                    value={inactiveMonths}
+                    onPick={setInactiveMonths}
+                    aria={copy.inactiveAria}
+                    options={[3, 6, 12].map((m) => ({ id: m, label: copy.inactiveMonthsLabel(m) }))}
+                  />
+                  <button className="btn btn-secondary" type="button" onClick={findInactive}>
+                    {copy.disableInactive}
+                  </button>
+                </FilterGroup>
+                <FilterGroup label={copy.labelTag}>
+                  {bulkTagOpen ? (
+                    <form
+                      className="bulk-tag"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void applyBulkTag()
+                      }}
+                    >
+                      <input
+                        className="search"
+                        autoFocus
+                        value={bulkTagDraft}
+                        maxLength={32}
+                        placeholder={copy.tagBulkPlaceholder}
+                        aria-label={copy.tagBulkPlaceholder}
+                        onChange={(e) => setBulkTagDraft(e.target.value)}
+                      />
+                      <button
+                        className="btn btn-primary"
+                        type="submit"
+                        disabled={!bulkTagDraft.trim() || !filteredChannels.length}
+                      >
+                        {copy.tagBulkApply(filteredChannels.length)}
+                      </button>
+                      <button
+                        className="btn btn-ghost"
+                        type="button"
+                        onClick={() => {
+                          setBulkTagOpen(false)
+                          setBulkTagDraft('')
+                        }}
+                      >
+                        {copy.dismiss}
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      className="btn btn-secondary"
+                      type="button"
+                      disabled={!filteredChannels.length}
+                      onClick={() => setBulkTagOpen(true)}
+                    >
+                      {copy.tagVisible}
+                    </button>
+                  )}
+                </FilterGroup>
+              </div>
+            ) : null}
+          </section>
         ) : (
-          <div className="filter-band">
-            <FilterGroup label={copy.labelPeriod}>
-              <DayButtons value={custom.days} onPick={custom.setDays} />
-            </FilterGroup>
-            <FilterGroup label={copy.labelSort}>
-              <SortButtons value={custom.sort} onPick={custom.setSort} />
-            </FilterGroup>
-            <MinViewsGroup value={custom.minViews} onPick={custom.setMinViews} />
-            <VelocityGroup value={custom.minVelocity} onPick={custom.setMinVelocity} />
-            <DurationGroup
-              minDur={custom.minDur}
-              maxDur={custom.maxDur}
-              onMin={custom.setMinDur}
-              onMax={custom.setMaxDur}
-            />
-            <div className="filter-tail filter-end">
-              {searchBox(custom.searchInput, custom.setSearchInput, copy.searchVideos)}
-              {shortsToggle(custom.hideShorts, custom.setHideShorts)}
-            </div>
-          </div>
+          <VideoToolbar
+            days={custom.days}
+            onDays={custom.setDays}
+            sort={custom.sort}
+            onSort={custom.setSort}
+            search={custom.searchInput}
+            onSearch={custom.setSearchInput}
+            minViews={custom.minViews}
+            onMinViews={custom.setMinViews}
+            minVelocity={custom.minVelocity}
+            onMinVelocity={custom.setMinVelocity}
+            minDur={custom.minDur}
+            onMinDur={custom.setMinDur}
+            maxDur={custom.maxDur}
+            onMaxDur={custom.setMaxDur}
+            hideShorts={custom.hideShorts}
+            onHideShorts={custom.setHideShorts}
+            exportRows={custom.videos}
+          />
         )}
-
-        {tab !== 'custom' ? (
-          <p className="status-line">
-            <span>
-              {copy.syncedPrefix}{' '}
-              <strong>
-                {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
-              </strong>
-              {' · '}
-              {copy.refreshHint}
-            </span>
-            {!hasKey ? (
-              <button type="button" className="link-btn" onClick={() => setSettingsOpen(true)}>
-                {copy.settingsSetKey}
-              </button>
-            ) : null}
-            {hasKey && meta?.quotaRemaining != null ? (
-              <span
-                className="quota-chip"
-                title={copy.quotaTitle(
-                  meta.quotaUsed ?? DAILY_QUOTA_UNITS - meta.quotaRemaining,
-                  meta.quotaRemaining,
-                  DAILY_QUOTA_UNITS,
-                )}
-              >
-                {copy.quotaLabel(meta.quotaRemaining)}
-              </span>
-            ) : null}
-            {(meta?.errorCount || lastErrorCount) > 0 ? (
-              <span className="status-warn">
-                {copy.errorsLabel} <strong>{meta?.errorCount ?? lastErrorCount}</strong>
-              </span>
-            ) : null}
-          </p>
-        ) : null}
 
         {error ? <div className="notice error">{error}</div> : null}
         {scanStatus ? <div className="notice">{scanStatus}</div> : null}
 
-        {tab !== 'custom' && (banner || fetching || lastErrorCount > 0) && (
-          <div className={`notice ${fetching ? 'progress' : lastErrorCount > 0 ? 'error' : 'ok'}`}>
+        {tab !== 'custom' && fetching ? (
+          <div className="notice progress" role="status">
             <div className="notice-body">
-              <div>
-                {banner || (lastErrorCount > 0 ? copy.errorsBanner(lastErrorCount) : '')}
-              </div>
-              {fetching && progress ? (
+              <div>{banner}</div>
+              {progress ? (
                 <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{ transform: `scaleX(${pct / 100})` }}
-                  />
+                  <div className="progress-fill" style={{ transform: `scaleX(${pct / 100})` }} />
                 </div>
               ) : null}
             </div>
-            <div className="notice-actions">
-              {lastErrorCount > 0 && !fetching ? (
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  disabled={!hasKey}
-                  title={keyHint}
-                  onClick={retryErrors}
-                >
-                  {copy.retryErrors(lastErrorCount)}
-                </button>
-              ) : null}
-            </div>
           </div>
-        )}
+        ) : null}
 
         {tab === 'videos' ? (
           loading ? (
