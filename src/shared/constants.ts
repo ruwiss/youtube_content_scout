@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minViews: 5_000,
   minVelocity: 0,
   minDurationSec: 300,
-  maxDurationSec: 3600,
+  maxDurationSec: 0,
   youtubeApiKey: '',
 }
 

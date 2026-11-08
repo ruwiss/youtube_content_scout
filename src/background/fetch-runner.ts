@@ -8,6 +8,7 @@ import {
 import { hydrateLocale, t } from '../shared/i18n'
 import type { Channel, DayWindow, FetchMode, FetchProgress, Video } from '../shared/types'
 import {
+  getCustomChannels,
   getEnabledChannels,
   getSettings,
   getVideosForEnabledChannels,
@@ -20,9 +21,15 @@ import {
   upsertChannels,
   applyRssVideos,
   removeChannel,
+  patchChannelSubscribers,
+  readQuota,
 } from '../db/schema'
 import { channelsNeedingRefresh } from '../innertube/client'
-import { fetchChannelViaDataApi, fetchDurationsViaDataApi } from '../youtube/data-api'
+import {
+  fetchChannelStatsViaDataApi,
+  fetchChannelViaDataApi,
+  fetchDurationsViaDataApi,
+} from '../youtube/data-api'
 import { fetchChannelRss } from '../innertube/rss'
 import { resolveToUcid } from '../innertube/resolve-id'
 import { dedupeChannelName } from '../shared/channel-display'
@@ -73,7 +80,7 @@ async function ensureUcid(channel: Channel): Promise<Channel> {
   return updated
 }
 
-function pickQueue(
+export function pickQueue(
   enabled: Channel[],
   mode: FetchMode,
   feedTtlMs: number,
@@ -83,6 +90,53 @@ function pickQueue(
   }
   if (mode === 'cache-only') return []
   return channelsNeedingRefresh(enabled, mode, feedTtlMs)
+}
+
+const SUBSCRIBER_TTL_MS = 24 * 60 * 60 * 1000
+
+/** Channels whose subscriber count is missing or older than 24h (UC ids only — the API needs them). */
+export function channelsNeedingSubscribers<
+  C extends { channelId: string; subscribersFetchedAt?: number },
+>(channels: C[], now = Date.now()): C[] {
+  return channels.filter(
+    (c) =>
+      c.channelId.startsWith('UC') &&
+      (!c.subscribersFetchedAt || now - c.subscribersFetchedAt > SUBSCRIBER_TTL_MS),
+  )
+}
+
+/** Estimated Data API units: ~2 per channel (playlist page + stats) + 1 per 50 subscriber lookups. */
+export async function estimateRefresh(
+  scope: 'force' | 'stale-only' | 'errors-only' | 'custom',
+): Promise<{ channels: number; units: number; remaining: number }> {
+  const remaining = (await readQuota()).remaining
+  if (scope === 'custom') {
+    const list = await getCustomChannels()
+    const subs = channelsNeedingSubscribers(list).length
+    return { channels: list.length, units: list.length * 2 + Math.ceil(subs / 50), remaining }
+  }
+  const settings = await getSettings()
+  const enabled = await getEnabledChannels()
+  const queue = pickQueue(enabled, scope, settings.feedTtlMs)
+  if (!queue.length) return { channels: 0, units: 0, remaining }
+  const subs = channelsNeedingSubscribers(enabled).length
+  return { channels: queue.length, units: queue.length * 2 + Math.ceil(subs / 50), remaining }
+}
+
+/** Refresh subscriber counts for stale channels. Never throws — the video fetch must go on. */
+async function refreshSubscribers(channels: Channel[], apiKey: string): Promise<void> {
+  try {
+    const due = channelsNeedingSubscribers(channels)
+    if (!due.length) return
+    const result = await fetchChannelStatsViaDataApi(
+      due.map((c) => c.channelId),
+      apiKey,
+    )
+    if (result.units) await addQuotaUnits(result.units)
+    await patchChannelSubscribers(result.stats)
+  } catch {
+    /* subscriber counts are optional */
+  }
 }
 
 async function processChannel(
@@ -183,6 +237,8 @@ export async function runVideoFetch(
     }
     return { videos, progress, fromCache: true }
   }
+
+  await refreshSubscribers(enabled, apiKey)
 
   activeConcurrency = Math.max(
     MIN_CONCURRENCY,

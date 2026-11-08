@@ -198,7 +198,11 @@ async function scanPage(): Promise<void> {
   }
 }
 
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+function onContentMessage(
+  message: ExtensionMessage,
+  _sender: chrome.runtime.MessageSender,
+  sendResponse: (r?: unknown) => void,
+): boolean | undefined {
   if (!message?.type) return
   if (message.type === 'ping') {
     sendResponse({ type: 'pong', version: CONTENT_VERSION })
@@ -215,4 +219,18 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
     return true
   }
   return false
-})
+}
+
+/**
+ * Injected on demand (possibly more than once per page): drop the listener of
+ * any earlier instance — including one orphaned by an extension reload — so
+ * only one handler answers.
+ */
+const scope = globalThis as { __contentScoutDispose?: () => void }
+try {
+  scope.__contentScoutDispose?.()
+} catch {
+  /* orphaned context */
+}
+chrome.runtime.onMessage.addListener(onContentMessage)
+scope.__contentScoutDispose = () => chrome.runtime.onMessage.removeListener(onContentMessage)

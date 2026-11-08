@@ -1,6 +1,6 @@
 import { localeTag, t } from './i18n'
 
-function compactNumber(n: number): string {
+export function formatCompact(n: number): string {
   return new Intl.NumberFormat(localeTag(), {
     notation: 'compact',
     compactDisplay: 'short',
@@ -11,7 +11,7 @@ function compactNumber(n: number): string {
 export function formatViews(n: number): string {
   const copy = t()
   if (!Number.isFinite(n) || n < 0) return copy.viewsZero
-  return copy.viewsCount(compactNumber(n))
+  return copy.viewsCount(formatCompact(n))
 }
 
 export function formatRelativeTime(epochMs: number, now = Date.now()): string {
@@ -56,3 +56,10 @@ export function minViewsLabel(n: number): string {
   return `${n}+`
 }
 
+/** Preset label for the minimum views-per-hour filter. */
+export function minVelocityLabel(n: number): string {
+  const copy = t()
+  if (n <= 0) return copy.all
+  if (n >= 1_000) return `${n / 1_000}${copy.velocityThousands}${copy.velocityUnit}+`
+  return `${n}${copy.velocityUnit}+`
+}

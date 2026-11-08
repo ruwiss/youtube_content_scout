@@ -1,28 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ExtensionMessage } from '../shared/messages'
 import type {
-  Channel,
+  ChannelRow,
   DayWindow,
   FetchProgress,
   MetaInfo,
   SortMode,
-  Video,
+  VideoFlags,
+  VideoRow,
+  VideoView,
 } from '../shared/types'
-import { DAY_OPTIONS, MIN_VIEWS_PRESETS, MIN_DURATION_PRESETS, MAX_DURATION_PRESETS, APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
+import { APP_NAME, KEEPALIVE_PORT } from '../shared/constants'
 import { DAILY_QUOTA_UNITS } from '../youtube/quota'
-import {
-  formatDuration,
-  formatLastUpdate,
-  formatRelativeTime,
-  formatViews,
-  minViewsLabel,
-} from '../shared/format'
-import { formatVelocity, videoVelocity } from '../shared/filter-sort'
-import {
-  avatarLetter,
-  channelSecondaryLabel,
-  dedupeChannelName,
-} from '../shared/channel-display'
+import { foldText } from '../shared/filter-sort'
+import { formatLastUpdate } from '../shared/format'
+import { dedupeChannelName } from '../shared/channel-display'
 import { BrandMark } from '../shared/BrandMark'
 import { LocaleSwitch } from '../shared/LocaleSwitch'
 import {
@@ -32,21 +24,36 @@ import {
   t,
   type Locale,
 } from '../shared/i18n'
-import { VideoThumb } from './VideoThumb'
+import { send } from './send'
+import { useDebounced } from './use-debounced'
+import { useCustomChannels } from './use-custom-channels'
+import { VideoCard } from './VideoCard'
+import { PagedCatalogue } from './PagedCatalogue'
+import { ChannelListRow, normalizeTags } from './ChannelListRow'
+import { SettingsPanel } from './SettingsPanel'
+import { ConfirmDialog, QuotaEstimateLine, type QuotaEstimateData } from './ConfirmDialog'
+import {
+  DayButtons,
+  DurationGroup,
+  FilterGroup,
+  MinViewsGroup,
+  Seg,
+  SortButtons,
+  TagGroup,
+  VelocityGroup,
+  ViewGroup,
+} from './FilterControls'
+import {
+  CHANNEL_SORTS,
+  NEUTRAL_FILTERS,
+  countActiveFilters,
+  type ChannelSortMode,
+  type VideoFilters,
+} from './presets'
+import { exportChannelBackup, exportVideos, parseChannelBackup } from './export'
 
-function send<T = unknown>(msg: ExtensionMessage): Promise<T> {
-  return chrome.runtime.sendMessage(msg).catch(() => undefined) as Promise<T>
-}
-
-type Tab = 'videos' | 'channels'
-
-function statusLabel(c: Channel): { text: string; cls: string } {
-  const copy = t()
-  if (!c.enabled) return { text: copy.statusOff, cls: 'pending' }
-  if (c.feedStatus === 'ok') return { text: copy.statusOk, cls: 'ok' }
-  if (c.feedStatus === 'error') return { text: copy.statusError, cls: 'error' }
-  return { text: copy.statusPending, cls: 'pending' }
-}
+type Tab = 'videos' | 'channels' | 'custom'
+type ActionConfirm = 'scan' | 'refresh' | 'import' | 'custom'
 
 export function App() {
   const [locale, setLocaleState] = useState<Locale>('en')
@@ -55,14 +62,23 @@ export function App() {
   const [hideShorts, setHideShorts] = useState(true)
   const [sortMode, setSortMode] = useState<SortMode>('velocity')
   const [minViews, setMinViews] = useState(0)
+  const [minVelocity, setMinVelocity] = useState(0)
   const [minDur, setMinDur] = useState(0)
   const [maxDur, setMaxDur] = useState(0)
+  const [tag, setTag] = useState('')
+  const [view, setView] = useState<VideoView>('feed')
+  const [hideWatched, setHideWatched] = useState(false)
   const [inactiveMonths, setInactiveMonths] = useState(6)
-  const [search, setSearch] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  /** Debounced so typing does not fire a query per keystroke. */
+  const search = useDebounced(searchInput, 220)
   const [channelSearch, setChannelSearch] = useState('')
+  const [channelSort, setChannelSort] = useState<ChannelSortMode>('name')
   const [showErrorsOnly, setShowErrorsOnly] = useState(false)
-  const [videos, setVideos] = useState<Video[]>([])
-  const [channels, setChannels] = useState<Channel[]>([])
+  const [bulkTagOpen, setBulkTagOpen] = useState(false)
+  const [bulkTagDraft, setBulkTagDraft] = useState('')
+  const [videos, setVideos] = useState<VideoRow[]>([])
+  const [channels, setChannels] = useState<ChannelRow[]>([])
   const [meta, setMeta] = useState<MetaInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetching, setFetching] = useState(false)
@@ -76,16 +92,22 @@ export function App() {
   const [inWindowCount, setInWindowCount] = useState(0)
   const [hydrated, setHydrated] = useState(false)
   const [apiKey, setApiKey] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const apiKeyRef = useRef('')
   apiKeyRef.current = apiKey
+  const hasKey = Boolean(apiKey.trim())
   const didRepairRef = useRef(false)
   const triedDurRef = useRef(new Set<string>())
+  const visitRef = useRef<Promise<unknown> | null>(null)
+  /** Newest query wins — stale replies that arrive late are ignored. */
+  const querySeqRef = useRef(0)
   const [excludeConfirm, setExcludeConfirm] = useState<
     | { kind: 'one'; channelId: string; name: string; fromVideo?: boolean }
     | { kind: 'bulk'; ids: string[]; label: string }
     | null
   >(null)
-  const [actionConfirm, setActionConfirm] = useState<'scan' | 'refresh' | 'import' | null>(null)
+  const [actionConfirm, setActionConfirm] = useState<ActionConfirm | null>(null)
+  const [estimate, setEstimate] = useState<QuotaEstimateData | 'loading' | null>(null)
   const [importPending, setImportPending] = useState<{
     channelIds: string[]
     handles: string[]
@@ -93,6 +115,8 @@ export function App() {
     disable: number
   } | null>(null)
   const importFileRef = useRef<HTMLInputElement>(null)
+
+  const custom = useCustomChannels(apiKey, tab === 'custom')
 
   const copy = t()
 
@@ -102,54 +126,68 @@ export function App() {
     setLocaleState(next)
   }
 
-  const loadQuery = useCallback(
-    async (
-      d: DayWindow,
-      shortsHidden: boolean,
-      q: string,
-      sort: SortMode,
-      minV: number,
-      minD = 0,
-      maxD = 0,
-    ) => {
-      const res = (await send({
-        type: 'videos:query',
-        days: d,
-        hideShorts: shortsHidden,
-        search: q,
-        sort,
-        minViews: minV,
-        minDurationSec: minD,
-        maxDurationSec: maxD,
-      })) as ExtensionMessage
-
-      if (res?.type === 'videos:query:reply') {
-        setVideos(res.videos)
-        setMeta(res.meta)
-        setLastErrorCount(res.meta.errorCount)
-        const stored = res.storedCount ?? res.meta.videoCount
-        setStoredCount(stored)
-        setInWindowCount(res.inWindowCount ?? res.videos.length)
-        if (!didRepairRef.current && stored > 0) {
-          didRepairRef.current = true
-          setBanner(t().bannerRepairingDates)
-          void send({ type: 'videos:repairDates' })
-        }
-        const missingDur = res.videos
-          .filter((v) => !(v.durationSeconds && v.durationSeconds > 0))
-          .map((v) => v.videoId)
-          .filter((id) => !triedDurRef.current.has(id))
-        if (missingDur.length && apiKeyRef.current.trim()) {
-          const batch = missingDur.slice(0, 80)
-          for (const id of batch) triedDurRef.current.add(id)
-          setBanner(t().bannerReadingDurations(missingDur.length))
-          void send({ type: 'videos:hydrateDurations', videoIds: batch })
-        }
-      }
-      setLoading(false)
-    },
-    [],
+  const params = useMemo<VideoFilters>(
+    () => ({
+      days,
+      hideShorts,
+      sort: sortMode,
+      minViews,
+      minVelocity,
+      minDur,
+      maxDur,
+      tag,
+      view,
+      hideWatched,
+      search,
+    }),
+    [days, hideShorts, sortMode, minViews, minVelocity, minDur, maxDur, tag, view, hideWatched, search],
   )
+
+  const loadQuery = useCallback(async (p: VideoFilters) => {
+    const seq = ++querySeqRef.current
+    const res = (await send({
+      type: 'videos:query',
+      days: p.days,
+      hideShorts: p.hideShorts,
+      search: p.search,
+      sort: p.sort,
+      minViews: p.minViews,
+      minVelocity: p.minVelocity,
+      minDurationSec: p.minDur,
+      maxDurationSec: p.maxDur,
+      tag: p.tag,
+      view: p.view,
+      hideWatched: p.hideWatched,
+    })) as ExtensionMessage
+    if (seq !== querySeqRef.current) return
+
+    if (res?.type === 'videos:query:reply') {
+      setVideos(res.videos)
+      setMeta(res.meta)
+      setLastErrorCount(res.meta.errorCount)
+      const stored = res.storedCount ?? res.meta.videoCount
+      setStoredCount(stored)
+      setInWindowCount(res.inWindowCount ?? res.videos.length)
+      if (!didRepairRef.current && stored > 0) {
+        didRepairRef.current = true
+        setBanner(t().bannerRepairingDates)
+        void send({ type: 'videos:repairDates' })
+      }
+      const missingDur = res.videos
+        .filter((v) => !(v.durationSeconds && v.durationSeconds > 0))
+        .map((v) => v.videoId)
+        .filter((id) => !triedDurRef.current.has(id))
+      if (missingDur.length && apiKeyRef.current.trim()) {
+        const batch = missingDur.slice(0, 80)
+        for (const id of batch) triedDurRef.current.add(id)
+        setBanner(t().bannerReadingDurations(missingDur.length))
+        void send({ type: 'videos:hydrateDurations', videoIds: batch })
+      }
+    }
+    setLoading(false)
+  }, [])
+
+  const reloadVideos = useCallback(() => loadQuery(params), [loadQuery, params])
 
   const loadChannels = useCallback(async () => {
     const res = (await send({ type: 'channels:list' })) as ExtensionMessage
@@ -177,10 +215,14 @@ export function App() {
         setHideShorts(settingsRes.settings.hideShorts)
         setSortMode(settingsRes.settings.sortMode ?? 'velocity')
         setMinViews(settingsRes.settings.minViews ?? 0)
+        setMinVelocity(settingsRes.settings.minVelocity ?? 0)
         setMinDur(settingsRes.settings.minDurationSec ?? 0)
         setMaxDur(settingsRes.settings.maxDurationSec ?? 0)
         setApiKey(settingsRes.settings.youtubeApiKey ?? '')
       }
+      // Roll the visit marker once, before the first query computes "new".
+      visitRef.current ??= send({ type: 'visit:start' })
+      await visitRef.current
       if (!cancelled) {
         setHydrated(true)
         await loadChannels()
@@ -193,7 +235,7 @@ export function App() {
 
   useEffect(() => {
     if (!hydrated) return
-    void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+    void reloadVideos()
     void send({
       type: 'settings:set',
       settings: {
@@ -201,11 +243,12 @@ export function App() {
         hideShorts,
         sortMode,
         minViews,
+        minVelocity,
         minDurationSec: minDur,
         maxDurationSec: maxDur,
       },
     })
-  }, [hydrated, days, hideShorts, search, sortMode, minViews, minDur, maxDur, loadQuery])
+  }, [hydrated, reloadVideos])
 
   useEffect(() => {
     if (tab === 'channels') void loadChannels()
@@ -221,6 +264,30 @@ export function App() {
     }, 10_000)
     return () => clearInterval(timer)
   }, [scanning])
+
+  // Quota estimate for the refresh confirm dialogs.
+  useEffect(() => {
+    if (actionConfirm !== 'refresh' && actionConfirm !== 'custom') {
+      setEstimate(null)
+      return
+    }
+    let cancelled = false
+    setEstimate('loading')
+    void send<ExtensionMessage>({
+      type: 'quota:estimate',
+      scope: actionConfirm === 'refresh' ? 'force' : 'custom',
+    }).then((res) => {
+      if (cancelled) return
+      setEstimate(
+        res?.type === 'quota:estimate:reply'
+          ? { channels: res.channels, units: res.units, remaining: res.remaining }
+          : null,
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [actionConfirm])
 
   useEffect(() => {
     const listener = (msg: ExtensionMessage) => {
@@ -261,7 +328,7 @@ export function App() {
             ? ui.bannerFromCache
             : ui.bannerDone(msg.progress.errors, msg.progress.completed),
         )
-        void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+        void reloadVideos()
         void loadChannels()
       }
       if (msg.type === 'videos:error') {
@@ -270,12 +337,12 @@ export function App() {
       }
       if (msg.type === 'videos:datesRepaired') {
         setBanner(msg.updated > 0 ? ui.bannerDatesUpdated(msg.updated) : ui.bannerListReady)
-        void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+        void reloadVideos()
       }
       if (msg.type === 'videos:durationsUpdated') {
         if (msg.updated > 0) {
           setBanner(ui.bannerDurationsUpdated(msg.updated))
-          void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+          void reloadVideos()
         }
       }
       if (msg.type === 'channels:progress') {
@@ -287,7 +354,10 @@ export function App() {
             const map = new Map(prev.map((c) => [c.channelId, c]))
             for (const c of msg.channels ?? []) {
               const old = map.get(c.channelId)
-              map.set(c.channelId, old ? { ...old, ...c, enabled: old.enabled } : c)
+              map.set(
+                c.channelId,
+                old ? { ...old, ...c, enabled: old.enabled } : { ...c, storedVideoCount: 0 },
+              )
             }
             return [...map.values()]
           })
@@ -309,10 +379,29 @@ export function App() {
     }
     chrome.runtime.onMessage.addListener(listener)
     return () => chrome.runtime.onMessage.removeListener(listener)
-  }, [loadQuery, loadChannels, days, hideShorts, search, sortMode, minViews, minDur, maxDur, locale])
+  }, [reloadVideos, loadChannels, locale])
+
+  /** Distinct tags across all channels (case-insensitive), alphabetical. */
+  const allTags = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const c of channels) {
+      for (const tg of c.tags ?? []) {
+        const key = tg.toLocaleLowerCase()
+        if (!seen.has(key)) seen.set(key, tg)
+      }
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b, locale === 'tr' ? 'tr' : 'en'))
+  }, [channels, locale])
+
+  // A tag filter pointing at a tag that no channel carries any more would hide everything.
+  useEffect(() => {
+    if (tag && channels.length && !allTags.some((x) => x.toLocaleLowerCase() === tag.toLocaleLowerCase())) {
+      setTag('')
+    }
+  }, [tag, channels.length, allTags])
 
   const filteredChannels = useMemo(() => {
-    const q = channelSearch.trim().toLowerCase()
+    const q = foldText(channelSearch.trim())
     let list = channels.map((c) => ({
       ...c,
       name: dedupeChannelName(c.name || c.channelId),
@@ -321,25 +410,111 @@ export function App() {
     if (q) {
       list = list.filter(
         (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.channelId.toLowerCase().includes(q) ||
-          (c.handle && c.handle.toLowerCase().includes(q)),
+          foldText(c.name).includes(q) ||
+          foldText(c.channelId).includes(q) ||
+          (c.handle && foldText(c.handle).includes(q)) ||
+          (c.tags ?? []).some((tg) => foldText(tg).includes(q)),
       )
     }
+    const collator = new Intl.Collator(locale === 'tr' ? 'tr' : 'en')
+    const metric = (c: ChannelRow): number | undefined =>
+      channelSort === 'lastUpload'
+        ? c.lastUploadAt
+        : channelSort === 'avgViews'
+          ? c.avgViews
+          : c.subscriberCount
     list.sort((a, b) => {
-      const ae = a.feedStatus === 'error' ? 0 : 1
-      const be = b.feedStatus === 'error' ? 0 : 1
-      if (ae !== be) return ae - be
-      return a.name.localeCompare(b.name, locale === 'tr' ? 'tr' : 'en')
+      if (channelSort === 'name') {
+        const ae = a.feedStatus === 'error' ? 0 : 1
+        const be = b.feedStatus === 'error' ? 0 : 1
+        if (ae !== be) return ae - be
+        return collator.compare(a.name, b.name)
+      }
+      const av = metric(a)
+      const bv = metric(b)
+      if (av == null && bv == null) return collator.compare(a.name, b.name)
+      if (av == null) return 1
+      if (bv == null) return -1
+      return bv - av || collator.compare(a.name, b.name)
     })
     return list
-  }, [channels, channelSearch, showErrorsOnly, locale])
+  }, [channels, channelSearch, showErrorsOnly, channelSort, locale])
 
   const enabledInView = filteredChannels.filter((c) => c.enabled).length
   const pct =
     progress && progress.total > 0
       ? Math.round((progress.completed / progress.total) * 100)
       : 0
+  const customPct =
+    custom.progress && custom.progress.total > 0
+      ? Math.round((custom.progress.completed / custom.progress.total) * 100)
+      : 0
+
+  const activeFilters = countActiveFilters(params)
+
+  /** Clear every video filter back to "show everything stored". */
+  const resetFilters = () => {
+    setDays(NEUTRAL_FILTERS.days)
+    setHideShorts(NEUTRAL_FILTERS.hideShorts)
+    setMinViews(NEUTRAL_FILTERS.minViews)
+    setMinVelocity(NEUTRAL_FILTERS.minVelocity)
+    setMinDur(NEUTRAL_FILTERS.minDur)
+    setMaxDur(NEUTRAL_FILTERS.maxDur)
+    setTag(NEUTRAL_FILTERS.tag)
+    setView(NEUTRAL_FILTERS.view)
+    setHideWatched(NEUTRAL_FILTERS.hideWatched)
+    setSearchInput(NEUTRAL_FILTERS.search)
+  }
+
+  const updateFlags = (v: VideoRow, flags: Partial<VideoFlags>) => {
+    const merged = { ...v.flags, ...flags }
+    const leaves =
+      (view === 'feed' && (flags.hidden === true || (hideWatched && flags.watched === true))) ||
+      (view === 'hidden' && flags.hidden === false) ||
+      (view === 'saved' && flags.saved === false)
+    setVideos((prev) =>
+      leaves
+        ? prev.filter((x) => x.videoId !== v.videoId)
+        : prev.map((x) => (x.videoId === v.videoId ? { ...x, flags: merged } : x)),
+    )
+    void send<ExtensionMessage>({ type: 'videos:setFlags', videoIds: [v.videoId], flags }).then((res) => {
+      // Undo the optimistic change when the worker did not confirm.
+      if (res?.type !== 'videos:setFlags:reply') void reloadVideos()
+    })
+  }
+
+  const setChannelTags = (channelId: string, tags: string[]) => {
+    setChannels((prev) => prev.map((c) => (c.channelId === channelId ? { ...c, tags } : c)))
+    void send<ExtensionMessage>({ type: 'channels:setTags', channelIds: [channelId], tags }).then(
+      (res) => {
+        if (res?.type !== 'channels:setTags:reply') void loadChannels()
+      },
+    )
+  }
+
+  const applyBulkTag = async () => {
+    const name = bulkTagDraft.trim()
+    if (!name || !filteredChannels.length) return
+    // channels:setTags replaces the list, so group channels that end up with the same list.
+    const groups = new Map<string, { ids: string[]; tags: string[] }>()
+    for (const c of filteredChannels) {
+      const tags = normalizeTags([...(c.tags ?? []), name])
+      const key = tags.join('\u0000')
+      const g = groups.get(key)
+      if (g) g.ids.push(c.channelId)
+      else groups.set(key, { ids: [c.channelId], tags })
+    }
+    const count = filteredChannels.length
+    setBulkTagOpen(false)
+    setBulkTagDraft('')
+    await Promise.all(
+      [...groups.values()].map((g) =>
+        send({ type: 'channels:setTags', channelIds: g.ids, tags: g.tags }),
+      ),
+    )
+    await loadChannels()
+    setScanStatus(copy.tagBulkDone(count, name))
+  }
 
   const applyDisableChannel = async (channelId: string) => {
     const res = (await send({
@@ -352,7 +527,7 @@ export function App() {
         prev.map((x) => (x.channelId === channelId ? { ...x, enabled: false } : x)),
       )
       setVideos((prev) => prev.filter((v) => v.channelId !== channelId))
-      void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+      void reloadVideos()
       void loadChannels()
     }
   }
@@ -365,13 +540,13 @@ export function App() {
     })) as ExtensionMessage
     if (res?.type === 'channels:setEnabled:reply') {
       setChannels((prev) =>
-        prev.map((x) => (x.channelId === res.channel.channelId ? res.channel : x)),
+        prev.map((x) => (x.channelId === res.channel.channelId ? { ...x, ...res.channel } : x)),
       )
-      void loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+      void reloadVideos()
     }
   }
 
-  const toggleChannel = (c: Channel) => {
+  const toggleChannel = (c: ChannelRow) => {
     if (c.enabled) {
       setExcludeConfirm({ kind: 'one', channelId: c.channelId, name: c.name })
       return
@@ -397,7 +572,7 @@ export function App() {
     void (async () => {
       await send({ type: 'channels:setAllEnabled', enabled: true })
       await loadChannels()
-      await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+      await reloadVideos()
     })()
   }
 
@@ -414,7 +589,7 @@ export function App() {
     void (async () => {
       await send({ type: 'channels:setEnabledBulk', channelIds: ids, enabled: true })
       await loadChannels()
-      await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+      await reloadVideos()
     })()
   }
 
@@ -432,16 +607,11 @@ export function App() {
       enabled: false,
     })
     await loadChannels()
-    await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+    await reloadVideos()
   }
 
-  const requestScan = () => {
-    setActionConfirm('scan')
-  }
-
-  const requestRefresh = () => {
-    setActionConfirm('refresh')
-  }
+  const requestScan = () => setActionConfirm('scan')
+  const requestRefresh = () => setActionConfirm('refresh')
 
   const confirmAction = () => {
     if (!actionConfirm) return
@@ -451,6 +621,10 @@ export function App() {
     if (action === 'scan') {
       chrome.runtime.connect({ name: KEEPALIVE_PORT })
       void send({ type: 'channels:scan' })
+      return
+    }
+    if (action === 'custom') {
+      void custom.refreshAll()
       return
     }
     if (action === 'import') {
@@ -467,7 +641,7 @@ export function App() {
           setScanStatus(copy.importDone(res.matched))
         }
         await loadChannels()
-        await loadQuery(days, hideShorts, search, sortMode, minViews, minDur, maxDur)
+        await reloadVideos()
       })()
       return
     }
@@ -476,6 +650,11 @@ export function App() {
       await send({ type: 'videos:fetch', force: true, days })
     })()
   }
+
+  const cancelAction = useCallback(() => {
+    setActionConfirm(null)
+    setImportPending(null)
+  }, [])
 
   const retryErrors = () => {
     setError('')
@@ -510,25 +689,7 @@ export function App() {
       setScanStatus(copy.exportEmpty)
       return
     }
-    const payload = {
-      app: APP_NAME,
-      kind: 'channel-backup',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      channels: active.map((c) => ({
-        channelId: c.channelId,
-        handle: c.handle,
-        name: c.name,
-        url: c.url,
-      })),
-    }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `contentscout-channels-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    exportChannelBackup(active)
   }
 
   const onImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -536,17 +697,7 @@ export function App() {
     e.target.value = ''
     if (!file) return
     try {
-      const data = JSON.parse(await file.text()) as {
-        channels?: Array<{ channelId?: unknown; handle?: unknown }>
-      }
-      if (!Array.isArray(data?.channels)) throw new Error('bad backup')
-      const channelIds = data.channels
-        .map((c) => String(c?.channelId ?? ''))
-        .filter((s) => s.startsWith('UC'))
-      const handles = data.channels
-        .map((c) => String(c?.handle ?? ''))
-        .filter((s) => s.startsWith('@'))
-      if (!channelIds.length && !handles.length) throw new Error('bad backup')
+      const { channelIds, handles } = parseChannelBackup(await file.text())
       const idSet = new Set(channelIds)
       const handleSet = new Set(handles.map((h) => h.toLowerCase()))
       const matched = channels.filter(
@@ -567,7 +718,9 @@ export function App() {
   const indexLine =
     tab === 'videos'
       ? copy.indexVideos(videos.length, storedCount, meta?.enabledCount ?? 0)
-      : copy.indexChannels(filteredChannels.length, enabledInView)
+      : tab === 'channels'
+        ? copy.indexChannels(filteredChannels.length, enabledInView)
+        : copy.customIndex(custom.channels.length, custom.videos.length)
 
   const emptyExtra =
     storedCount > 0
@@ -579,6 +732,40 @@ export function App() {
           ? ''
           : copy.emptyNoneInDays(days)
       : ''
+
+  const keyHint = hasKey ? undefined : copy.refreshNeedsKey
+  const videosResetKey = JSON.stringify(params)
+  const customResetKey = JSON.stringify([
+    custom.days,
+    custom.hideShorts,
+    custom.sort,
+    custom.minViews,
+    custom.minVelocity,
+    custom.minDur,
+    custom.maxDur,
+    custom.searchInput.trim(),
+  ])
+
+  const searchBox = (
+    value: string,
+    onChange: (v: string) => void,
+    placeholder: string,
+  ) => (
+    <input
+      className="search"
+      placeholder={placeholder}
+      aria-label={placeholder}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  )
+
+  const shortsToggle = (hidden: boolean, setHidden: (v: boolean) => void) => (
+    <label className="toggle">
+      <input type="checkbox" checked={!hidden} onChange={(e) => setHidden(!e.target.checked)} />
+      {copy.shorts}
+    </label>
+  )
 
   return (
     <div className="app">
@@ -607,6 +794,25 @@ export function App() {
               </span>
             ) : null}
           </button>
+          <button
+            type="button"
+            className={`rail-link ${tab === 'custom' ? 'is-active' : ''}`}
+            onClick={() => setTab('custom')}
+          >
+            {copy.tabCustom}
+            {custom.channels.length ? (
+              <span className="rail-count">{custom.channels.length}</span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className={`rail-link rail-settings ${settingsOpen ? 'is-active' : ''}`}
+            aria-haspopup="dialog"
+            onClick={() => setSettingsOpen(true)}
+          >
+            {copy.tabSettings}
+            {!hasKey ? <span className="rail-dot" role="img" aria-label={copy.refreshNeedsKey} /> : null}
+          </button>
         </div>
         <LocaleSwitch locale={locale} onChange={changeLocale} />
       </nav>
@@ -615,27 +821,13 @@ export function App() {
         <header className="index-head">
           <p className="index-line">{indexLine}</p>
           <div className="index-actions">
-            <input
-              className="search api-key"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label={copy.apiKeyLabel}
-              placeholder={copy.apiKeyPlaceholder}
-              value={apiKey}
-              title={apiKey.trim() ? copy.apiKeyLabel : copy.refreshNeedsKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              onBlur={() => {
-                void send({ type: 'settings:set', settings: { youtubeApiKey: apiKey.trim() } })
-              }}
-            />
             {tab === 'videos' ? (
               <>
                 <button
                   className="btn btn-primary"
                   type="button"
-                  disabled={fetching || !meta?.enabledCount || !apiKey.trim()}
-                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
+                  disabled={fetching || !meta?.enabledCount || !hasKey}
+                  title={keyHint}
                   data-state={fetching ? 'loading' : undefined}
                   onClick={requestRefresh}
                 >
@@ -651,7 +843,7 @@ export function App() {
                   {scanning ? copy.scanning : copy.scanSubs}
                 </button>
               </>
-            ) : (
+            ) : tab === 'channels' ? (
               <>
                 <button className="btn btn-ghost" type="button" onClick={() => setAll(true)}>
                   {copy.enableAll}
@@ -662,8 +854,8 @@ export function App() {
                 <button
                   className="btn btn-primary"
                   type="button"
-                  disabled={fetching || !meta?.enabledCount || !apiKey.trim()}
-                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
+                  disabled={fetching || !meta?.enabledCount || !hasKey}
+                  title={keyHint}
                   data-state={fetching ? 'loading' : undefined}
                   onClick={() => {
                     void (async () => {
@@ -675,8 +867,19 @@ export function App() {
                   {copy.syncEnabled}
                 </button>
               </>
+            ) : (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={custom.running || !custom.channels.length || !hasKey}
+                title={hasKey ? undefined : copy.customNeedsKey}
+                data-state={custom.running ? 'loading' : undefined}
+                onClick={() => setActionConfirm('custom')}
+              >
+                {custom.running ? copy.customRefreshing : copy.customRefresh}
+              </button>
             )}
-            {fetching ? (
+            {fetching && tab !== 'custom' ? (
               <button
                 className="btn btn-secondary"
                 type="button"
@@ -690,189 +893,234 @@ export function App() {
 
         {tab === 'videos' ? (
           <div className="filter-band">
-            <div className="seg" role="group" aria-label={copy.dayFilterAria}>
-              {DAY_OPTIONS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  className={`seg-btn ${days === d ? 'is-active' : ''}`}
-                  aria-pressed={days === d}
-                  onClick={() => setDays(d)}
-                >
-                  {d === 0 ? copy.all : copy.dayShort(d)}
-                </button>
-              ))}
+            <ViewGroup value={view} onPick={setView} />
+            <FilterGroup label={copy.labelPeriod}>
+              <DayButtons value={days} onPick={setDays} />
+            </FilterGroup>
+            <FilterGroup label={copy.labelSort}>
+              <SortButtons value={sortMode} onPick={setSortMode} />
+            </FilterGroup>
+            <MinViewsGroup value={minViews} onPick={setMinViews} />
+            <VelocityGroup value={minVelocity} onPick={setMinVelocity} />
+            <DurationGroup minDur={minDur} maxDur={maxDur} onMin={setMinDur} onMax={setMaxDur} />
+            <TagGroup tags={allTags} value={tag} onPick={setTag} />
+
+            <div className="filter-tail">
+              {searchBox(searchInput, setSearchInput, copy.searchVideos)}
+              {shortsToggle(hideShorts, setHideShorts)}
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={hideWatched}
+                  onChange={(e) => setHideWatched(e.target.checked)}
+                />
+                {copy.hideWatched}
+              </label>
             </div>
-
-            <div className="seg" role="group" aria-label={copy.sortAria}>
-              {(
-                [
-                  ['velocity', copy.sortVelocity, copy.sortVelocityTitle],
-                  ['views', copy.sortViews, copy.sortViewsTitle],
-                  ['newest', copy.sortNewest, copy.sortNewestTitle],
-                ] as const
-              ).map(([id, label, title]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`seg-btn ${sortMode === id ? 'is-active' : ''}`}
-                  aria-pressed={sortMode === id}
-                  onClick={() => setSortMode(id)}
-                  title={title}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="filter-tail filter-end">
+              {activeFilters > 0 ? (
+                <span className="filter-active" role="status">
+                  {copy.filtersActive(activeFilters)}
+                  <button type="button" className="link-btn" onClick={resetFilters}>
+                    {copy.filtersReset}
+                  </button>
+                </span>
+              ) : null}
+              <button
+                className="btn btn-ghost"
+                type="button"
+                disabled={!videos.length}
+                onClick={() => exportVideos(videos, 'csv')}
+              >
+                {copy.exportCsv}
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                disabled={!videos.length}
+                onClick={() => exportVideos(videos, 'json')}
+              >
+                {copy.exportJson}
+              </button>
             </div>
-
-            <div className="seg" role="group" aria-label={copy.minViewsAria}>
-              {MIN_VIEWS_PRESETS.map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={`seg-btn ${minViews === n ? 'is-active' : ''}`}
-                  aria-pressed={minViews === n}
-                  onClick={() => setMinViews(n)}
-                >
-                  {minViewsLabel(n)}
-                </button>
-              ))}
+          </div>
+        ) : tab === 'channels' ? (
+          <div className="filter-band">
+            <div className="filter-tail">
+              {searchBox(channelSearch, setChannelSearch, copy.searchChannels)}
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={showErrorsOnly}
+                  onChange={(e) => setShowErrorsOnly(e.target.checked)}
+                />
+                {copy.errorsOnly}
+              </label>
+              <button className="btn btn-secondary" type="button" onClick={() => setFiltered(true)}>
+                {copy.enableVisible}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
+                {copy.disableVisible}
+              </button>
             </div>
-
-            <div className="seg" role="group" aria-label={copy.durMinAria}>
-              {MIN_DURATION_PRESETS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className={`seg-btn ${minDur === s ? 'is-active' : ''}`}
-                  aria-pressed={minDur === s}
-                  onClick={() => setMinDur(s)}
-                >
-                  {s === 0 ? copy.all : copy.durMinLabel(s / 60)}
-                </button>
-              ))}
-            </div>
-
-            <div className="seg" role="group" aria-label={copy.durMaxAria}>
-              {MAX_DURATION_PRESETS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className={`seg-btn ${maxDur === s ? 'is-active' : ''}`}
-                  aria-pressed={maxDur === s}
-                  onClick={() => setMaxDur(s)}
-                >
-                  {s === 0 ? copy.all : copy.durMaxLabel(s / 3600)}
-                </button>
-              ))}
-            </div>
-
-            <input
-              className="search"
-              placeholder={copy.searchVideos}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={!hideShorts}
-                onChange={(e) => setHideShorts(!e.target.checked)}
+            <FilterGroup label={copy.labelChannelSort}>
+              <Seg
+                value={channelSort}
+                onPick={setChannelSort}
+                aria={copy.channelSortAria}
+                options={CHANNEL_SORTS.map((id) => ({
+                  id,
+                  label:
+                    id === 'name'
+                      ? copy.channelSortName
+                      : id === 'lastUpload'
+                        ? copy.channelSortLastUpload
+                        : id === 'avgViews'
+                          ? copy.channelSortAvgViews
+                          : copy.channelSortSubscribers,
+                }))}
               />
-              {copy.shorts}
-            </label>
+            </FilterGroup>
+            <FilterGroup label={copy.labelInactive}>
+              <Seg
+                value={inactiveMonths}
+                onPick={setInactiveMonths}
+                aria={copy.inactiveAria}
+                options={[3, 6, 12].map((m) => ({ id: m, label: copy.inactiveMonthsLabel(m) }))}
+              />
+              <button className="btn btn-secondary" type="button" onClick={findInactive}>
+                {copy.disableInactive}
+              </button>
+            </FilterGroup>
+            <FilterGroup label={copy.labelTag}>
+              {bulkTagOpen ? (
+                <form
+                  className="bulk-tag"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void applyBulkTag()
+                  }}
+                >
+                  <input
+                    className="search"
+                    autoFocus
+                    value={bulkTagDraft}
+                    maxLength={32}
+                    placeholder={copy.tagBulkPlaceholder}
+                    aria-label={copy.tagBulkPlaceholder}
+                    onChange={(e) => setBulkTagDraft(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    type="submit"
+                    disabled={!bulkTagDraft.trim() || !filteredChannels.length}
+                  >
+                    {copy.tagBulkApply(filteredChannels.length)}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => {
+                      setBulkTagOpen(false)
+                      setBulkTagDraft('')
+                    }}
+                  >
+                    {copy.dismiss}
+                  </button>
+                </form>
+              ) : (
+                <button
+                  className="btn btn-secondary"
+                  type="button"
+                  disabled={!filteredChannels.length}
+                  onClick={() => setBulkTagOpen(true)}
+                >
+                  {copy.tagVisible}
+                </button>
+              )}
+            </FilterGroup>
+            <div className="filter-tail filter-end">
+              <button className="btn btn-ghost" type="button" onClick={exportActive}>
+                {copy.exportActive}
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => importFileRef.current?.click()}
+              >
+                {copy.importActive}
+              </button>
+              <input
+                ref={importFileRef}
+                type="file"
+                accept="application/json,.json"
+                style={{ display: 'none' }}
+                onChange={(e) => void onImportFile(e)}
+              />
+            </div>
           </div>
         ) : (
           <div className="filter-band">
-            <input
-              className="search"
-              placeholder={copy.searchChannels}
-              value={channelSearch}
-              onChange={(e) => setChannelSearch(e.target.value)}
+            <FilterGroup label={copy.labelPeriod}>
+              <DayButtons value={custom.days} onPick={custom.setDays} />
+            </FilterGroup>
+            <FilterGroup label={copy.labelSort}>
+              <SortButtons value={custom.sort} onPick={custom.setSort} />
+            </FilterGroup>
+            <MinViewsGroup value={custom.minViews} onPick={custom.setMinViews} />
+            <VelocityGroup value={custom.minVelocity} onPick={custom.setMinVelocity} />
+            <DurationGroup
+              minDur={custom.minDur}
+              maxDur={custom.maxDur}
+              onMin={custom.setMinDur}
+              onMax={custom.setMaxDur}
             />
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={showErrorsOnly}
-                onChange={(e) => setShowErrorsOnly(e.target.checked)}
-              />
-              {copy.errorsOnly}
-            </label>
-            <button className="btn btn-secondary" type="button" onClick={() => setFiltered(true)}>
-              {copy.enableVisible}
-            </button>
-            <button className="btn btn-secondary" type="button" onClick={() => setFiltered(false)}>
-              {copy.disableVisible}
-            </button>
-            <div className="seg" role="group" aria-label={copy.inactiveAria}>
-              {[3, 6, 12].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`seg-btn ${inactiveMonths === m ? 'is-active' : ''}`}
-                  aria-pressed={inactiveMonths === m}
-                  onClick={() => setInactiveMonths(m)}
-                >
-                  {copy.inactiveMonthsLabel(m)}
-                </button>
-              ))}
+            <div className="filter-tail filter-end">
+              {searchBox(custom.searchInput, custom.setSearchInput, copy.searchVideos)}
+              {shortsToggle(custom.hideShorts, custom.setHideShorts)}
             </div>
-            <button className="btn btn-secondary" type="button" onClick={findInactive}>
-              {copy.disableInactive}
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={exportActive}>
-              {copy.exportActive}
-            </button>
-            <button
-              className="btn btn-ghost"
-              type="button"
-              onClick={() => importFileRef.current?.click()}
-            >
-              {copy.importActive}
-            </button>
-            <input
-              ref={importFileRef}
-              type="file"
-              accept="application/json,.json"
-              style={{ display: 'none' }}
-              onChange={(e) => void onImportFile(e)}
-            />
           </div>
         )}
 
-        <p className="status-line">
-          <span>
-            {copy.syncedPrefix}{' '}
-            <strong>
-              {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
-            </strong>
-            {' · '}
-            {copy.refreshHint}
-          </span>
-          {apiKey.trim() && meta?.quotaRemaining != null ? (
-            <span
-              className="quota-chip"
-              title={copy.quotaTitle(
-                meta.quotaUsed ?? DAILY_QUOTA_UNITS - meta.quotaRemaining,
-                meta.quotaRemaining,
-                DAILY_QUOTA_UNITS,
-              )}
-            >
-              {copy.quotaLabel(meta.quotaRemaining)}
+        {tab !== 'custom' ? (
+          <p className="status-line">
+            <span>
+              {copy.syncedPrefix}{' '}
+              <strong>
+                {formatLastUpdate(meta?.lastFullFeedSyncAt ?? meta?.lastPartialFeedSyncAt)}
+              </strong>
+              {' · '}
+              {copy.refreshHint}
             </span>
-          ) : null}
-          {(meta?.errorCount || lastErrorCount) > 0 ? (
-            <span className="status-warn">
-              {copy.errorsLabel} <strong>{meta?.errorCount ?? lastErrorCount}</strong>
-            </span>
-          ) : null}
-        </p>
+            {!hasKey ? (
+              <button type="button" className="link-btn" onClick={() => setSettingsOpen(true)}>
+                {copy.settingsSetKey}
+              </button>
+            ) : null}
+            {hasKey && meta?.quotaRemaining != null ? (
+              <span
+                className="quota-chip"
+                title={copy.quotaTitle(
+                  meta.quotaUsed ?? DAILY_QUOTA_UNITS - meta.quotaRemaining,
+                  meta.quotaRemaining,
+                  DAILY_QUOTA_UNITS,
+                )}
+              >
+                {copy.quotaLabel(meta.quotaRemaining)}
+              </span>
+            ) : null}
+            {(meta?.errorCount || lastErrorCount) > 0 ? (
+              <span className="status-warn">
+                {copy.errorsLabel} <strong>{meta?.errorCount ?? lastErrorCount}</strong>
+              </span>
+            ) : null}
+          </p>
+        ) : null}
 
         {error ? <div className="notice error">{error}</div> : null}
         {scanStatus ? <div className="notice">{scanStatus}</div> : null}
 
-        {(banner || fetching || lastErrorCount > 0) && (
+        {tab !== 'custom' && (banner || fetching || lastErrorCount > 0) && (
           <div className={`notice ${fetching ? 'progress' : lastErrorCount > 0 ? 'error' : 'ok'}`}>
             <div className="notice-body">
               <div>
@@ -892,8 +1140,8 @@ export function App() {
                 <button
                   className="btn btn-primary"
                   type="button"
-                  disabled={!apiKey.trim()}
-                  title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
+                  disabled={!hasKey}
+                  title={keyHint}
                   onClick={retryErrors}
                 >
                   {copy.retryErrors(lastErrorCount)}
@@ -910,7 +1158,7 @@ export function App() {
                 <div key={i} className="skeleton" />
               ))}
             </div>
-          ) : !meta?.channelCount ? (
+          ) : view === 'feed' && !meta?.channelCount ? (
             <div className="empty">
               <h2>{copy.emptyNoSubsTitle}</h2>
               <p>{copy.emptyNoSubsBody}</p>
@@ -918,13 +1166,25 @@ export function App() {
                 {copy.scanSubscriptions}
               </button>
             </div>
-          ) : !meta.enabledCount ? (
+          ) : view === 'feed' && !meta?.enabledCount ? (
             <div className="empty">
               <h2>{copy.emptyNoEnabledTitle}</h2>
               <p>{copy.emptyNoEnabledBody}</p>
               <button className="btn btn-primary" type="button" onClick={() => setTab('channels')}>
                 {copy.goToChannels}
               </button>
+            </div>
+          ) : videos.length === 0 && view !== 'feed' ? (
+            <div className="empty">
+              <h2>{view === 'saved' ? copy.emptySavedTitle : copy.emptyHiddenTitle}</h2>
+              <p>{view === 'saved' ? copy.emptySavedBody : copy.emptyHiddenBody}</p>
+              {activeFilters > 1 ? (
+                <div className="empty-actions">
+                  <button className="btn btn-secondary" type="button" onClick={resetFilters}>
+                    {copy.filtersReset}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : videos.length === 0 ? (
             <div className="empty">
@@ -938,22 +1198,14 @@ export function App() {
               </p>
               {!fetching ? (
                 <div className="empty-actions">
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={() => {
-                      setDays(0)
-                      setMinViews(0)
-                      setSearch('')
-                    }}
-                  >
+                  <button className="btn btn-primary" type="button" onClick={resetFilters}>
                     {copy.showAllStored}
                   </button>
                   <button
                     className="btn btn-secondary"
                     type="button"
-                    disabled={!meta?.enabledCount || !apiKey.trim()}
-                    title={apiKey.trim() ? undefined : copy.refreshNeedsKey}
+                    disabled={!meta?.enabledCount || !hasKey}
+                    title={keyHint}
                     onClick={requestRefresh}
                   >
                     {copy.refresh}
@@ -962,70 +1214,26 @@ export function App() {
               ) : null}
             </div>
           ) : (
-            <div className="catalogue">
-              {videos.map((v) => {
-                const vel = videoVelocity(v)
+            <PagedCatalogue
+              items={videos}
+              resetKey={videosResetKey}
+              getKey={(v) => v.videoId}
+              render={(v) => {
+                const name = dedupeChannelName(v.channelName)
                 return (
-                  <a
-                    key={v.videoId}
-                    className="item"
-                    href={`https://www.youtube.com/watch?v=${v.videoId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <div className="item-media">
-                      <VideoThumb videoId={v.videoId} src={v.thumbnailUrl} />
-                      {v.isShort ? <span className="mark short">{copy.shorts}</span> : null}
-                      {v.durationSeconds != null && v.durationSeconds > 0 ? (
-                        <span className="mark duration" title={copy.duration}>
-                          {formatDuration(v.durationSeconds)}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="item-drop"
-                        title={copy.excludeChannelTitle}
-                        aria-label={copy.excludeChannelAria(dedupeChannelName(v.channelName))}
-                        onClick={(e) =>
-                          disableChannelFromVideo(
-                            v.channelId,
-                            dedupeChannelName(v.channelName),
-                            e,
-                          )
-                        }
-                      >
-                        <span className="check-box" aria-hidden>
-                          ✓
-                        </span>
-                      </button>
-                    </div>
-                    <div className="item-body">
-                      <h3 className="item-title">{v.title}</h3>
-                      <div className="item-channel">{dedupeChannelName(v.channelName)}</div>
-                      <div className="item-price">
-                        {formatViews(v.viewCount)}
-                        {sortMode === 'velocity' ? (
-                          <>
-                            {' · '}
-                            <span className="heat" title={copy.viewsPerHour}>
-                              {formatVelocity(vel)}
-                            </span>
-                          </>
-                        ) : null}
-                        {v.publishedAt > 0 ? (
-                          <>
-                            {' · '}
-                            {formatRelativeTime(v.publishedAt)}
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                  </a>
+                  <VideoCard
+                    video={v}
+                    sort={sortMode}
+                    view={view}
+                    onFlags={(flags) => updateFlags(v, flags)}
+                    onExclude={(e) => disableChannelFromVideo(v.channelId, name, e)}
+                    excludeAria={copy.excludeChannelAria(name)}
+                  />
                 )
-              })}
-            </div>
+              }}
+            />
           )
-        ) : (
+        ) : tab === 'channels' ? (
           <div className="channel-sheet">
             <p className="status-line">
               <span>{copy.listedChannels(filteredChannels.length, enabledInView)}</span>
@@ -1047,67 +1255,126 @@ export function App() {
               </div>
             ) : (
               <div className="channel-list">
-                {filteredChannels.map((c) => {
-                  const st = statusLabel(c)
-                  const secondary = channelSecondaryLabel(c)
-                  const openUrl = c.handle
-                    ? `https://www.youtube.com/${c.handle}`
-                    : c.url || `https://www.youtube.com/channel/${c.channelId}`
-                  return (
-                    <div
-                      key={c.channelId}
-                      className={`channel-row ${c.enabled ? '' : 'off'} ${c.feedStatus === 'error' ? 'has-error' : ''}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={c.enabled}
-                        onChange={() => toggleChannel(c)}
-                        aria-label={copy.channelEnabledAria(c.name)}
-                      />
-                      <a
-                        className="channel-avatar-link"
-                        href={openUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={copy.openOnYoutube}
-                      >
-                        {c.avatarUrl ? (
-                          <img
-                            className="channel-avatar"
-                            src={c.avatarUrl}
-                            alt=""
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              ;(e.target as HTMLImageElement).style.display = 'none'
-                              const sib = (e.target as HTMLImageElement).nextElementSibling
-                              if (sib) (sib as HTMLElement).style.display = 'grid'
-                            }}
-                          />
-                        ) : null}
-                        <div
-                          className="channel-avatar placeholder"
-                          style={{ display: c.avatarUrl ? 'none' : 'grid' }}
-                        >
-                          {avatarLetter(c.name)}
-                        </div>
-                      </a>
-                      <div className="channel-info">
-                        <a className="channel-name" href={openUrl} target="_blank" rel="noreferrer">
-                          {c.name}
-                        </a>
-                        <div className="channel-sub">{secondary}</div>
-                        {c.feedStatus === 'error' && c.feedError ? (
-                          <div className="channel-error" title={c.feedError}>
-                            {c.feedError}
-                          </div>
-                        ) : null}
-                      </div>
-                      <span className={`channel-status ${st.cls}`}>{st.text}</span>
-                    </div>
-                  )
-                })}
+                {filteredChannels.map((c) => (
+                  <ChannelListRow
+                    key={c.channelId}
+                    channel={c}
+                    onToggle={toggleChannel}
+                    onSetTags={setChannelTags}
+                  />
+                ))}
               </div>
+            )}
+          </div>
+        ) : (
+          <div className="custom-sheet">
+            <form
+              className="custom-add"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void custom.addChannel()
+              }}
+            >
+              <input
+                className="search custom-input"
+                aria-label={copy.customAddPlaceholder}
+                placeholder={copy.customAddPlaceholder}
+                value={custom.addInput}
+                onChange={(e) => custom.setAddInput(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={custom.adding || !custom.addInput.trim()}
+                data-state={custom.adding ? 'loading' : undefined}
+              >
+                {copy.customAddButton}
+              </button>
+            </form>
+            <p className="hint">{copy.customAddHint}</p>
+            {!hasKey ? (
+              <p className="hint">
+                {copy.customNeedsKey}{' '}
+                <button type="button" className="link-btn" onClick={() => setSettingsOpen(true)}>
+                  {copy.settingsSetKey}
+                </button>
+              </p>
+            ) : null}
+
+            {custom.notice ? (
+              <div className={`notice ${custom.notice.kind === 'error' ? 'error' : 'ok'}`}>
+                {custom.notice.text}
+              </div>
+            ) : null}
+
+            {custom.running && custom.progress ? (
+              <div className="notice progress">
+                <div className="notice-body">
+                  <div>
+                    {copy.customProgress(
+                      custom.progress.completed,
+                      custom.progress.total,
+                      custom.progress.currentChannel,
+                    )}
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ transform: `scaleX(${customPct / 100})` }} />
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {custom.channels.length ? (
+              <div className="chip-block">
+                <span className="filter-label">{copy.customChannelsLabel}</span>
+                <ul className="chips">
+                  {custom.channels.map((c) => (
+                    <li
+                      key={c.channelId}
+                      className={`chip ${c.feedStatus === 'error' ? 'has-error' : ''}`}
+                      title={c.feedError || c.handle || c.url}
+                    >
+                      <span className="chip-name">{c.name}</span>
+                      <button
+                        type="button"
+                        className="chip-remove"
+                        aria-label={copy.customRemoveAria(c.name)}
+                        title={copy.customRemove}
+                        onClick={() => void custom.removeChannel(c.channelId)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {!custom.loaded ? (
+              <div className="skeleton-grid">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="skeleton" />
+                ))}
+              </div>
+            ) : !custom.channels.length ? (
+              <div className="empty">
+                <h2>{copy.customEmptyTitle}</h2>
+                <p>{copy.customEmptyBody}</p>
+              </div>
+            ) : custom.videos.length === 0 ? (
+              <div className="empty">
+                <h2>{copy.customNoVideosTitle}</h2>
+                <p>{copy.customNoVideosBody(custom.days, custom.storedCount)}</p>
+              </div>
+            ) : (
+              <PagedCatalogue
+                items={custom.videos}
+                resetKey={customResetKey}
+                getKey={(v) => v.videoId}
+                render={(v) => <VideoCard video={v} sort={custom.sort} />}
+              />
             )}
           </div>
         )}
@@ -1116,97 +1383,69 @@ export function App() {
       </div>
 
       {excludeConfirm ? (
-        <div
-          className="confirm-backdrop"
-          role="presentation"
-          onClick={() => setExcludeConfirm(null)}
+        <ConfirmDialog
+          title={excludeConfirm.kind === 'one' ? copy.excludeOneTitle : copy.excludeBulkTitle}
+          confirmLabel={copy.exclude}
+          onCancel={() => setExcludeConfirm(null)}
+          onConfirm={() => void confirmExclude()}
         >
-          <div
-            className="confirm-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="exclude-confirm-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p id="exclude-confirm-title" className="confirm-title">
-              {excludeConfirm.kind === 'one' ? copy.excludeOneTitle : copy.excludeBulkTitle}
-            </p>
-            <p className="confirm-body">
-              {excludeConfirm.kind === 'one' ? (
-                <>
-                  <strong>{excludeConfirm.name}</strong>
-                  {copy.excludeOneBody}
-                </>
-              ) : (
-                <>
-                  <strong>{excludeConfirm.label}</strong>
-                  {copy.excludeBulkBody}
-                </>
-              )}
-            </p>
-            <div className="confirm-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setExcludeConfirm(null)}
-              >
-                {copy.dismiss}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={() => void confirmExclude()}>
-                {copy.exclude}
-              </button>
-            </div>
-          </div>
-        </div>
+          {excludeConfirm.kind === 'one' ? (
+            <>
+              <strong>{excludeConfirm.name}</strong>
+              {copy.excludeOneBody}
+            </>
+          ) : (
+            <>
+              <strong>{excludeConfirm.label}</strong>
+              {copy.excludeBulkBody}
+            </>
+          )}
+        </ConfirmDialog>
       ) : null}
 
       {actionConfirm ? (
-        <div
-          className="confirm-backdrop"
-          role="presentation"
-          onClick={() => setActionConfirm(null)}
+        <ConfirmDialog
+          title={
+            actionConfirm === 'scan'
+              ? copy.confirmScanTitle
+              : actionConfirm === 'import'
+                ? copy.importConfirmTitle
+                : actionConfirm === 'custom'
+                  ? copy.confirmCustomTitle
+                  : copy.confirmRefreshTitle
+          }
+          confirmLabel={
+            actionConfirm === 'scan'
+              ? copy.confirmScan
+              : actionConfirm === 'import'
+                ? copy.importActive
+                : copy.confirmRefresh
+          }
+          extra={
+            actionConfirm === 'refresh' || actionConfirm === 'custom' ? (
+              <QuotaEstimateLine estimate={estimate} />
+            ) : null
+          }
+          onCancel={cancelAction}
+          onConfirm={confirmAction}
         >
-          <div
-            className="confirm-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="action-confirm-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p id="action-confirm-title" className="confirm-title">
-              {actionConfirm === 'scan'
-                ? copy.confirmScanTitle
-                : actionConfirm === 'import'
-                  ? copy.importConfirmTitle
-                  : copy.confirmRefreshTitle}
-            </p>
-            <p className="confirm-body">
-              {actionConfirm === 'scan' ? (
-                copy.confirmScanBody
-              ) : actionConfirm === 'import' ? (
-                copy.importConfirmBody(importPending?.enable ?? 0, importPending?.disable ?? 0)
-              ) : (
-                copy.confirmRefreshBody(meta?.enabledCount ?? 0)
-              )}
-            </p>
-            <div className="confirm-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setActionConfirm(null)}
-              >
-                {copy.dismiss}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={confirmAction}>
-                {actionConfirm === 'scan'
-                  ? copy.confirmScan
-                  : actionConfirm === 'import'
-                    ? copy.importActive
-                    : copy.confirmRefresh}
-              </button>
-            </div>
-          </div>
-        </div>
+          {actionConfirm === 'scan'
+            ? copy.confirmScanBody
+            : actionConfirm === 'import'
+              ? copy.importConfirmBody(importPending?.enable ?? 0, importPending?.disable ?? 0)
+              : actionConfirm === 'custom'
+                ? copy.confirmCustomBody(custom.channels.length)
+                : copy.confirmRefreshBody(meta?.enabledCount ?? 0)}
+        </ConfirmDialog>
+      ) : null}
+
+      {settingsOpen ? (
+        <SettingsPanel
+          apiKey={apiKey}
+          onApiKeyChange={setApiKey}
+          meta={meta}
+          onClose={() => setSettingsOpen(false)}
+        />
       ) : null}
     </div>
   )

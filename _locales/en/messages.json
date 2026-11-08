@@ -4,7 +4,7 @@
     "description": "Extension name shown in Chrome and the toolbar"
   },
   "extDescription": {
-    "message": "Rank recent uploads from your YouTube subscriptions by views and velocity. No API key.",
+    "message": "Rank new uploads from your YouTube subscriptions by views and velocity. Needs a YouTube Data API key.",
     "description": "Chrome Web Store and chrome://extensions description"
   }
 }

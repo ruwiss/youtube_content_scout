@@ -1,15 +1,23 @@
 import type { ExtensionMessage } from '../shared/messages'
 import { CONTENT_VERSION, KEEPALIVE_PORT, PENDING_SCAN_KEY, URLS } from '../shared/constants'
-import type { Channel, DayWindow, FetchMode, ScanProgress } from '../shared/types'
+import type { Channel, DayWindow, FetchMode, MetaInfo, ScanProgress, Video } from '../shared/types'
+import contentScript from '../content/content.iife.ts?script'
 import { hydrateLocale, t } from '../shared/i18n'
 import {
   getAllChannels,
   getAllVideos,
+  addQuotaUnits,
+  getCustomChannels,
   getEnabledChannels,
-  getMetaNumber,
   getSettings,
+  getVideoFlags,
+  loadStore,
+  readMetaSnapshot,
   readQuota,
   getVideosForEnabledChannels,
+  rollVisit,
+  setChannelTags,
+  setVideoFlags,
   mergeUpsertChannels,
   pruneChannelsNotIn,
   setAllChannelsEnabled,
@@ -21,14 +29,22 @@ import {
   openDb,
 } from '../db/schema'
 import { effectivePublishedAt, filterAndSortVideos } from '../shared/filter-sort'
-import { dedupeChannelName } from '../shared/channel-display'
+import { testApiKey } from '../youtube/data-api'
+import { buildChannelRows, buildMetricsContext, channelStoreIds, decorateVideos } from './metrics'
 import {
   decideFetchMode,
+  estimateRefresh,
   requestFetchCancel,
   hydrateVideoDurations,
   repairPublishedAtFromRss,
   runVideoFetch,
 } from './fetch-runner'
+import {
+  addCustomChannel,
+  queryCustomVideos,
+  removeCustomChannel,
+  runCustomFetch,
+} from './custom-channels'
 
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -164,10 +180,23 @@ async function pingTab(tabId: number): Promise<string | null> {
   return null
 }
 
+/** One quick ping, no retries: is a current content script already listening? */
+async function pingOnce(tabId: number): Promise<string | null> {
+  try {
+    const res = (await chrome.tabs.sendMessage(tabId, { type: 'ping' })) as
+      | { version?: string }
+      | undefined
+    return res?.version ?? ''
+  } catch {
+    return null
+  }
+}
+
 /**
- * Make sure the tab runs the current content script. Reloads the tab when the
- * injected script is missing or stale (extension was reloaded while the tab
- * was already open — the #1 cause of "scan stuck at 0 channels").
+ * Make sure the tab runs the current content script. The script is not
+ * declared in the manifest (it is only needed for the scan), so it is
+ * injected here. A stale/orphaned instance (extension reloaded under an open
+ * tab) is replaced by the fresh injection; a tab reload is the last resort.
  */
 async function ensureFreshScript(tabId: number): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -183,7 +212,13 @@ async function ensureFreshScript(tabId: number): Promise<boolean> {
       if (!tab) return false
       if (tab.status !== 'complete') await waitForTab(tabId)
     }
-    await sleep(600)
+    if ((await pingOnce(tabId)) === CONTENT_VERSION) return true
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: [contentScript] })
+    } catch (e) {
+      console.info('[ContentScout] content script injection failed', e)
+      continue
+    }
     const version = await pingTab(tabId)
     console.info(`[ContentScout] tab ${tabId} script version:`, version, attempt === 0 ? '' : '(after reload)')
     if (version === CONTENT_VERSION) return true
@@ -362,22 +397,77 @@ async function startVideoFetch(opts: {
   }
 }
 
-async function buildMeta() {
-  const channels = await getAllChannels()
-  const videos = await getVideosForEnabledChannels()
+let customRunning = false
+
+async function startCustomFetch(): Promise<void> {
+  if (customRunning) return
+  customRunning = true
+  try {
+    const result = await runCustomFetch((p) => {
+      broadcast({
+        type: 'custom:progress',
+        completed: p.completed,
+        total: p.total,
+        errors: p.errors,
+        currentChannel: p.currentChannel,
+      })
+    })
+    broadcast({
+      type: 'custom:complete',
+      updated: result.updated,
+      errors: result.errors,
+      quotaRemaining: result.quotaRemaining,
+    })
+  } catch (e) {
+    broadcast({
+      type: 'custom:error',
+      message: e instanceof Error ? e.message : String(e),
+    })
+  } finally {
+    customRunning = false
+  }
+}
+
+async function buildMeta(preloaded?: {
+  channels: Channel[]
+  enabledVideoCount: number
+  snapshot?: Record<string, unknown>
+}): Promise<MetaInfo> {
+  const channels = preloaded?.channels ?? (await getAllChannels())
+  const videoCount =
+    preloaded?.enabledVideoCount ?? (await getVideosForEnabledChannels()).length
   const enabled = channels.filter((c) => c.enabled)
-  const quota = await readQuota()
+  const [quota, meta] = await Promise.all([
+    readQuota(),
+    preloaded?.snapshot ?? readMetaSnapshot(),
+  ])
+  const num = (k: string) => (typeof meta[k] === 'number' ? (meta[k] as number) : undefined)
   return {
-    lastChannelScanAt: await getMetaNumber('lastChannelScanAt'),
-    lastFullFeedSyncAt: await getMetaNumber('lastFullFeedSyncAt'),
-    lastPartialFeedSyncAt: await getMetaNumber('lastPartialFeedSyncAt'),
+    lastChannelScanAt: num('lastChannelScanAt'),
+    lastFullFeedSyncAt: num('lastFullFeedSyncAt'),
+    lastPartialFeedSyncAt: num('lastPartialFeedSyncAt'),
     channelCount: channels.length,
     enabledCount: enabled.length,
     errorCount: enabled.filter((c) => c.feedStatus === 'error').length,
-    videoCount: videos.length,
+    videoCount,
     quotaUsed: quota.used,
     quotaRemaining: quota.remaining,
   }
+}
+
+let healed: Promise<unknown> | undefined
+
+/** Legacy-row repair: once per service-worker lifetime, not per query. */
+function healOnce(): Promise<unknown> {
+  healed ??= healStoredPublishedAt().catch(() => 0)
+  return healed
+}
+
+/** Stored videos from enabled channels, picked out of an already-loaded store. */
+function enabledVideos(channels: Channel[], videos: Video[]): Video[] {
+  const ids = new Set<string>()
+  for (const c of channels) if (c.enabled) for (const id of channelStoreIds(c)) ids.add(id)
+  return videos.filter((v) => ids.has(v.channelId))
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -442,10 +532,42 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break
         }
         case 'channels:list': {
+          const store = await loadStore()
           sendResponse({
             type: 'channels:list:reply',
-            channels: await getAllChannels(),
+            channels: buildChannelRows(store.channels, store.videos),
           } satisfies ExtensionMessage)
+          break
+        }
+        case 'channels:setTags': {
+          const updated = await setChannelTags(message.channelIds, message.tags)
+          sendResponse({ type: 'channels:setTags:reply', updated } satisfies ExtensionMessage)
+          break
+        }
+        case 'visit:start': {
+          const previousVisitAt = await rollVisit()
+          sendResponse({ type: 'visit:start:reply', previousVisitAt } satisfies ExtensionMessage)
+          break
+        }
+        case 'apikey:test': {
+          const res = await testApiKey(message.apiKey)
+          if (res.units) await addQuotaUnits(res.units)
+          sendResponse({
+            type: 'apikey:test:reply',
+            ok: res.ok,
+            reason: res.reason,
+            status: res.status,
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'quota:estimate': {
+          const est = await estimateRefresh(message.scope)
+          sendResponse({ type: 'quota:estimate:reply', ...est } satisfies ExtensionMessage)
+          break
+        }
+        case 'videos:setFlags': {
+          const updated = await setVideoFlags(message.videoIds, message.flags)
+          sendResponse({ type: 'videos:setFlags:reply', updated } satisfies ExtensionMessage)
           break
         }
         case 'channels:setEnabled': {
@@ -590,37 +712,118 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break
         }
         case 'videos:query': {
-          await healStoredPublishedAt()
-          const all = await getVideosForEnabledChannels()
-          const settings = await getSettings()
-          const inWindow = filterAndSortVideos(all, {
-            days: message.days,
-            hideShorts: false,
-            sort: 'newest',
-            minViews: 0,
-          })
-          const videos = filterAndSortVideos(all, {
-            days: message.days,
-            hideShorts: message.hideShorts,
+          await healOnce()
+          const [store, settings, flags, snapshot] = await Promise.all([
+            loadStore(),
+            getSettings(),
+            getVideoFlags(),
+            readMetaSnapshot(),
+          ])
+          const view = message.view ?? 'feed'
+          const feedVideos = enabledVideos(store.channels, store.videos)
+          const previousVisitAt =
+            typeof snapshot['previousVisitAt'] === 'number'
+              ? (snapshot['previousVisitAt'] as number)
+              : undefined
+          const ctx = buildMetricsContext(store.videos, store.channels, flags, previousVisitAt)
+
+          // Saved/Hidden are lists the user curated: they draw from every stored
+          // video and ignore the day window, shorts toggle and min filters, but
+          // still honour search, sort and the tag filter.
+          const curated = view !== 'feed'
+          let source = curated
+            ? store.videos.filter((v) =>
+                view === 'saved' ? flags[v.videoId]?.saved : flags[v.videoId]?.hidden,
+              )
+            : feedVideos.filter((v) => {
+                const f = flags[v.videoId]
+                if (f?.hidden) return false
+                if (message.hideWatched && f?.watched) return false
+                return true
+              })
+          const tag = message.tag?.trim().toLowerCase()
+          if (tag) {
+            const ids = new Set<string>()
+            for (const c of store.channels) {
+              if (c.tags?.some((x) => x.toLowerCase() === tag)) {
+                for (const id of channelStoreIds(c)) ids.add(id)
+              }
+            }
+            source = source.filter((v) => ids.has(v.channelId))
+          }
+
+          const rows = decorateVideos(source, ctx)
+          const inWindowCount = curated
+            ? rows.length
+            : filterAndSortVideos(rows, {
+                days: message.days,
+                hideShorts: false,
+                sort: 'newest',
+                minViews: 0,
+              }).length
+          const videos = filterAndSortVideos(rows, {
+            days: curated ? 0 : message.days,
+            hideShorts: curated ? false : message.hideShorts,
             search: message.search,
             sort: message.sort ?? settings.sortMode ?? 'velocity',
-            minViews: message.minViews ?? settings.minViews ?? 0,
-            minVelocity: message.minVelocity ?? settings.minVelocity ?? 0,
-            minDurationSec: message.minDurationSec ?? settings.minDurationSec ?? 0,
-            maxDurationSec: message.maxDurationSec ?? settings.maxDurationSec ?? 0,
-          }).map((v) => ({
-            ...v,
-            publishedAt: effectivePublishedAt(v),
-            channelName: dedupeChannelName(v.channelName),
-          }))
-          const meta = await buildMeta()
+            minViews: curated ? 0 : (message.minViews ?? settings.minViews ?? 0),
+            minVelocity: curated ? 0 : (message.minVelocity ?? settings.minVelocity ?? 0),
+            minDurationSec: curated ? 0 : (message.minDurationSec ?? settings.minDurationSec ?? 0),
+            maxDurationSec: curated ? 0 : (message.maxDurationSec ?? settings.maxDurationSec ?? 0),
+          })
+          const meta = await buildMeta({
+            channels: store.channels,
+            enabledVideoCount: feedVideos.length,
+            snapshot,
+          })
           sendResponse({
             type: 'videos:query:reply',
             videos,
             meta,
             fromCache: true,
-            storedCount: all.length,
-            inWindowCount: inWindow.length,
+            storedCount: curated ? rows.length : source.length,
+            inWindowCount,
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:list': {
+          sendResponse({
+            type: 'custom:list:reply',
+            channels: await getCustomChannels(),
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:add': {
+          const channel = await addCustomChannel(message.input)
+          sendResponse({ type: 'custom:add:reply', channel } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:remove': {
+          const removed = await removeCustomChannel(message.channelId)
+          sendResponse({ type: 'custom:remove:reply', removed } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:fetch': {
+          void startCustomFetch()
+          sendResponse({ ok: true })
+          break
+        }
+        case 'custom:query': {
+          const result = await queryCustomVideos({
+            days: message.days,
+            hideShorts: message.hideShorts,
+            search: message.search,
+            sort: message.sort,
+            minViews: message.minViews,
+            minVelocity: message.minVelocity,
+            minDurationSec: message.minDurationSec,
+            maxDurationSec: message.maxDurationSec,
+          })
+          sendResponse({
+            type: 'custom:query:reply',
+            videos: result.videos,
+            channelCount: result.channelCount,
+            storedCount: result.storedCount,
           } satisfies ExtensionMessage)
           break
         }

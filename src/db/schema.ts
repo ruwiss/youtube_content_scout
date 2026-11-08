@@ -1,4 +1,4 @@
-import type { AppSettings, Channel, Video } from '../shared/types'
+import type { AppSettings, Channel, CustomChannel, Video, VideoFlags } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/constants'
 import { dedupeChannelName } from '../shared/channel-display'
 import { SHORT_MAX_SECONDS, titleLooksLikeShort } from '../shared/parse-helpers'
@@ -22,6 +22,8 @@ const K = {
   channels: 'store.channels',
   videos: 'store.videos',
   meta: 'store.meta',
+  custom: 'store.customChannels',
+  flags: 'store.videoFlags',
 } as const
 
 /** Legacy backup keys from the IndexedDB era — imported once if the store is empty. */
@@ -124,10 +126,12 @@ function normalizeChannel(c: Channel): Channel {
 }
 
 /**
- * v2: new default filter set (3 days · 5K+ views · 5m+ · ≤1h). Applied once
- * over stored settings so existing installs pick the new defaults up.
+ * v2: new default filter set (3 days · 5K+ views · 5m+). Applied once over
+ * stored settings so existing installs pick the new defaults up.
+ * v3: the 1h max-duration default hid long videos/podcasts silently — a stored
+ * 3600 becomes 0 (off). Other user values are left alone.
  */
-const SETTINGS_VERSION = 2
+const SETTINGS_VERSION = 3
 
 export async function getSettings(): Promise<AppSettings> {
   const meta = await readMetaRaw()
@@ -135,21 +139,20 @@ export async function getSettings(): Promise<AppSettings> {
   const version = typeof meta['settingsVersion'] === 'number' ? meta['settingsVersion'] : 1
   let merged = { ...DEFAULT_SETTINGS, ...stored }
   if (version < SETTINGS_VERSION) {
-    merged = {
-      ...merged,
-      defaultDays: DEFAULT_SETTINGS.defaultDays,
-      minViews: DEFAULT_SETTINGS.minViews,
-      minDurationSec: DEFAULT_SETTINGS.minDurationSec,
-      maxDurationSec: DEFAULT_SETTINGS.maxDurationSec,
+    const patch: Partial<AppSettings> = {}
+    if (version < 2) {
+      patch.defaultDays = DEFAULT_SETTINGS.defaultDays
+      patch.minViews = DEFAULT_SETTINGS.minViews
+      patch.minDurationSec = DEFAULT_SETTINGS.minDurationSec
+      patch.maxDurationSec = DEFAULT_SETTINGS.maxDurationSec
     }
+    if (merged.maxDurationSec === 3600 && patch.maxDurationSec === undefined) {
+      patch.maxDurationSec = 0
+    }
+    merged = { ...merged, ...patch }
     await enqueue(async () => {
       const m = await readMetaRaw()
-      m['settings'] = { ...stored, ...{
-        defaultDays: merged.defaultDays,
-        minViews: merged.minViews,
-        minDurationSec: merged.minDurationSec,
-        maxDurationSec: merged.maxDurationSec,
-      } }
+      m['settings'] = { ...(m['settings'] as Partial<AppSettings> | undefined), ...patch }
       m['settingsVersion'] = SETTINGS_VERSION
       await writeMetaRaw(m)
     })
@@ -193,6 +196,24 @@ export async function addQuotaUnits(units: number, now = Date.now()): Promise<{ 
     meta['quotaUsed'] = used
     await writeMetaRaw(meta)
     return { used, remaining: quotaRemaining(used), day }
+  })
+}
+
+/** One read of the whole meta record (query path: avoids a read per key). */
+export async function readMetaSnapshot(): Promise<Record<string, unknown>> {
+  return readMetaRaw()
+}
+
+/** Roll the dashboard visit marker: returns the previous lastVisitAt. */
+export async function rollVisit(now = Date.now()): Promise<number | undefined> {
+  return enqueue(async () => {
+    const meta = await readMetaRaw()
+    const prev = typeof meta['lastVisitAt'] === 'number' ? (meta['lastVisitAt'] as number) : undefined
+    if (prev === undefined) delete meta['previousVisitAt']
+    else meta['previousVisitAt'] = prev
+    meta['lastVisitAt'] = now
+    await writeMetaRaw(meta)
+    return prev
   })
 }
 
@@ -244,6 +265,9 @@ function mergeOne(incoming: Channel, prev?: Channel): Channel {
     feedFetchedAt: prev?.feedFetchedAt,
     feedStatus: prev?.feedStatus ?? incoming.feedStatus ?? 'pending',
     feedError: prev?.feedError,
+    subscriberCount: incoming.subscriberCount ?? prev?.subscriberCount,
+    subscribersFetchedAt: incoming.subscribersFetchedAt ?? prev?.subscribersFetchedAt,
+    tags: incoming.tags ?? prev?.tags,
     avatarUrl: incoming.avatarUrl || prev?.avatarUrl,
     url: incoming.handle
       ? `https://www.youtube.com/${incoming.handle}`
@@ -308,6 +332,9 @@ export async function replaceChannels(channels: Channel[]): Promise<void> {
         feedFetchedAt: prev?.feedFetchedAt,
         feedStatus: prev?.feedStatus ?? 'pending',
         feedError: prev?.feedError,
+        subscriberCount: incoming.subscriberCount ?? prev?.subscriberCount,
+        subscribersFetchedAt: incoming.subscribersFetchedAt ?? prev?.subscribersFetchedAt,
+        tags: incoming.tags ?? prev?.tags,
         avatarUrl: incoming.avatarUrl || prev?.avatarUrl,
       })
     })
@@ -387,6 +414,60 @@ export async function patchChannel(channelId: string, patch: Partial<Channel>): 
   })
 }
 
+/** Trim, drop empties, dedupe case-insensitively (first spelling wins). */
+export function normalizeTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of tags) {
+    const tag = String(raw ?? '').trim()
+    if (!tag) continue
+    const key = tag.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(tag)
+  }
+  return out
+}
+
+/** Replace the tag list on each given channel. Returns how many channels matched. */
+export async function setChannelTags(channelIds: string[], tags: string[]): Promise<number> {
+  const clean = normalizeTags(tags)
+  return enqueue(async () => {
+    const ids = new Set(channelIds)
+    const all = await readChannelsRaw()
+    let n = 0
+    const next = all.map((c) => {
+      if (!ids.has(c.channelId)) return c
+      n++
+      const { tags: _old, ...rest } = c
+      void _old
+      return clean.length ? { ...rest, tags: clean } : rest
+    })
+    if (n) await writeChannelsRaw(next)
+    return n
+  })
+}
+
+/** Store subscriber counts (undefined count = hidden/unknown, still stamped as fetched). */
+export async function patchChannelSubscribers(
+  updates: Array<{ channelId: string; subscriberCount?: number }>,
+  now = Date.now(),
+): Promise<void> {
+  if (!updates.length) return
+  await enqueue(async () => {
+    const byId = new Map(updates.map((u) => [u.channelId, u]))
+    const all = await readChannelsRaw()
+    let changed = false
+    const next = all.map((c) => {
+      const u = byId.get(c.channelId)
+      if (!u) return c
+      changed = true
+      return { ...c, subscriberCount: u.subscriberCount, subscribersFetchedAt: now }
+    })
+    if (changed) await writeChannelsRaw(next)
+  })
+}
+
 export async function removeChannel(channelId: string): Promise<void> {
   await enqueue(async () => {
     const all = await readChannelsRaw()
@@ -395,39 +476,108 @@ export async function removeChannel(channelId: string): Promise<void> {
   })
 }
 
+const VIEW_HISTORY_CAP = 30
+
+/**
+ * Merge a freshly fetched row into its stored predecessor: keeps firstSeenAt,
+ * appends a [now, views] sample to viewHistory (capped), and never lets an
+ * unknown value (0 views, no duration) overwrite a known one.
+ */
+function mergeFetchedVideo(prev: Video | undefined, v: Video, now: number): Video {
+  const viewCount = v.viewCount > 0 ? v.viewCount : (prev?.viewCount ?? 0)
+  const history = [...(prev?.viewHistory ?? [])]
+  if (v.viewCount > 0) {
+    history.push([now, v.viewCount])
+    while (history.length > VIEW_HISTORY_CAP) history.shift()
+  }
+  const base: Video = prev
+    ? {
+        ...prev,
+        ...v,
+        viewCount,
+        publishedAt: v.publishedAt || prev.publishedAt,
+        thumbnailUrl: v.thumbnailUrl || prev.thumbnailUrl,
+        durationSeconds: v.durationSeconds ?? prev.durationSeconds,
+        isShort: v.isShort || prev.isShort,
+      }
+    : { ...v }
+  // Rows stored before firstSeenAt existed count as seen when last fetched, not "new".
+  base.firstSeenAt = prev ? (prev.firstSeenAt ?? prev.fetchedAt ?? now) : now
+  if (history.length) base.viewHistory = history
+  return base
+}
+
 export async function upsertVideos(videos: Video[]): Promise<void> {
   if (!videos.length) return
   await enqueue(async () => {
+    const now = Date.now()
     const all = await readVideosRaw()
     const map = new Map(all.map((v) => [v.videoId, v]))
-    for (const v of videos) {
-      const prev = map.get(v.videoId)
-      map.set(
-        v.videoId,
-        prev
-          ? {
-              ...prev,
-              ...v,
-              viewCount: v.viewCount > 0 ? v.viewCount : prev.viewCount,
-              publishedAt: v.publishedAt || prev.publishedAt,
-              thumbnailUrl: v.thumbnailUrl || prev.thumbnailUrl,
-              durationSeconds: v.durationSeconds ?? prev.durationSeconds,
-              isShort: v.isShort || prev.isShort,
-            }
-          : v,
-      )
-    }
+    for (const v of videos) map.set(v.videoId, mergeFetchedVideo(map.get(v.videoId), v, now))
     await writeVideosRaw([...map.values()])
   })
 }
 
-/** Successful channel fetch: drop that channel's previous rows, keep the new set. */
+/**
+ * Successful channel fetch: the new set replaces that channel's previous rows,
+ * merged with them so firstSeenAt / viewHistory carry over. Rows that fell out
+ * of the fetch window survive only when the user saved them.
+ */
 export async function replaceChannelVideos(channelId: string, videos: Video[]): Promise<void> {
   await enqueue(async () => {
+    const now = Date.now()
     const all = await readVideosRaw()
-    const next = all.filter((v) => v.channelId !== channelId)
-    if (videos.length) next.push(...videos)
+    const prevById = new Map<string, Video>()
+    const next: Video[] = []
+    for (const v of all) {
+      if (v.channelId === channelId) prevById.set(v.videoId, v)
+      else next.push(v)
+    }
+    const incomingIds = new Set(videos.map((v) => v.videoId))
+    if (prevById.size) {
+      const flags = await readFlagsRaw()
+      for (const [id, v] of prevById) {
+        if (!incomingIds.has(id) && flags[id]?.saved) next.push(v)
+      }
+    }
+    for (const v of videos) next.push(mergeFetchedVideo(prevById.get(v.videoId), v, now))
     await writeVideosRaw(next)
+  })
+}
+
+/* ── Per-video user flags (hidden / saved / watched) ── */
+
+async function readFlagsRaw(): Promise<Record<string, VideoFlags>> {
+  const r = await area().get(K.flags)
+  return (r[K.flags] as Record<string, VideoFlags> | undefined) ?? {}
+}
+
+export async function getVideoFlags(): Promise<Record<string, VideoFlags>> {
+  return readFlagsRaw()
+}
+
+/** Merge partial flags: true sets, false deletes the flag, empty entries are removed. */
+export async function setVideoFlags(
+  videoIds: string[],
+  partial: Partial<VideoFlags>,
+): Promise<number> {
+  return enqueue(async () => {
+    const flags = await readFlagsRaw()
+    let n = 0
+    for (const id of new Set(videoIds)) {
+      const entry: VideoFlags = { ...flags[id] }
+      for (const k of ['hidden', 'saved', 'watched'] as const) {
+        const val = partial[k]
+        if (val === undefined) continue
+        if (val) entry[k] = true
+        else delete entry[k]
+      }
+      if (Object.keys(entry).length) flags[id] = entry
+      else delete flags[id]
+      n++
+    }
+    if (n) await area().set({ [K.flags]: flags })
+    return n
   })
 }
 
@@ -532,7 +682,7 @@ export async function applyRssVideos(videos: Video[]): Promise<number> {
     for (const incoming of videos) {
       const prev = map.get(incoming.videoId)
       if (!prev) {
-        map.set(incoming.videoId, incoming)
+        map.set(incoming.videoId, { ...incoming, firstSeenAt: incoming.firstSeenAt ?? Date.now() })
         n++
         continue
       }
@@ -552,6 +702,13 @@ export async function applyRssVideos(videos: Video[]): Promise<number> {
     if (n) await writeVideosRaw([...map.values()])
     return n
   })
+}
+
+/** Channels + every stored video in one pass (query path: one read of each). */
+export async function loadStore(): Promise<{ channels: Channel[]; videos: Video[] }> {
+  const [rows, videos] = await Promise.all([readChannelsRaw(), readVideosRaw()])
+  const channels = rows.map(normalizeChannel).sort((a, b) => a.name.localeCompare(b.name, 'tr'))
+  return { channels, videos }
 }
 
 /** Videos only from currently enabled channels. */
@@ -577,7 +734,10 @@ export async function gcOldVideos(olderThanDays: number): Promise<number> {
   const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000
   return enqueue(async () => {
     const all = await readVideosRaw()
-    const next = all.filter((v) => !v.publishedAt || v.publishedAt >= cutoff)
+    const flags = await readFlagsRaw()
+    const next = all.filter(
+      (v) => !v.publishedAt || v.publishedAt >= cutoff || flags[v.videoId]?.saved,
+    )
     const removed = all.length - next.length
     if (removed) await writeVideosRaw(next)
     return removed
@@ -587,4 +747,62 @@ export async function gcOldVideos(olderThanDays: number): Promise<number> {
 export async function countErrors(): Promise<number> {
   const all = await getAllChannels()
   return all.filter((c) => c.enabled && c.feedStatus === 'error').length
+}
+
+/* ── Custom tab: hand-picked channels, separate from subscriptions ── */
+
+async function readCustomRaw(): Promise<CustomChannel[]> {
+  const r = await area().get(K.custom)
+  return (r[K.custom] as CustomChannel[] | undefined) ?? []
+}
+
+async function writeCustomRaw(list: CustomChannel[]): Promise<void> {
+  await area().set({ [K.custom]: list })
+}
+
+export async function getCustomChannels(): Promise<CustomChannel[]> {
+  const rows = await readCustomRaw()
+  return rows.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** Append a new custom channel. Returns false if the id is already listed. */
+export async function addCustomChannelRow(channel: CustomChannel): Promise<boolean> {
+  return enqueue(async () => {
+    const all = await readCustomRaw()
+    if (all.some((c) => c.channelId === channel.channelId)) return false
+    all.push(channel)
+    await writeCustomRaw(all)
+    return true
+  })
+}
+
+export async function patchCustomChannel(
+  channelId: string,
+  patch: Partial<CustomChannel>,
+): Promise<void> {
+  await enqueue(async () => {
+    const all = await readCustomRaw()
+    const idx = all.findIndex((c) => c.channelId === channelId)
+    if (idx === -1) return
+    all[idx] = { ...all[idx], ...patch }
+    await writeCustomRaw(all)
+  })
+}
+
+export async function removeCustomChannelRow(channelId: string): Promise<boolean> {
+  return enqueue(async () => {
+    const all = await readCustomRaw()
+    const next = all.filter((c) => c.channelId !== channelId)
+    if (next.length === all.length) return false
+    await writeCustomRaw(next)
+    return true
+  })
+}
+
+/** Videos from custom channels only (may overlap with subscriptions by id). */
+export async function getVideosForCustomChannels(): Promise<Video[]> {
+  const ids = new Set((await readCustomRaw()).map((c) => c.channelId))
+  if (!ids.size) return []
+  const videos = await readVideosRaw()
+  return videos.filter((v) => ids.has(v.channelId))
 }

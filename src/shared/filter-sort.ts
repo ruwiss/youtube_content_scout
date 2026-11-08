@@ -1,8 +1,18 @@
-import type { DayWindow, Video } from './types'
+import type { DayWindow, SortMode, Video, VideoMetrics } from './types'
 import { SHORT_MAX_SECONDS, titleLooksLikeShort } from './parse-helpers'
 import { t } from './i18n'
 
-export type SortMode = 'velocity' | 'views' | 'newest'
+/**
+ * Case/diacritic-insensitive fold for search. Turkish İ I ı i all become 'i';
+ * ç ğ ş ö ü lose their marks via NFD.
+ */
+export function foldText(s: string): string {
+  return s
+    .replace(/[İIı]/g, 'i')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+}
 
 const DAY_MS = 86_400_000
 
@@ -48,8 +58,8 @@ export function videoVelocity(v: Video, now = Date.now()): number {
   return v.viewCount / hours
 }
 
-export function filterAndSortVideos(
-  videos: Video[],
+export function filterAndSortVideos<T extends Video & Partial<VideoMetrics>>(
+  videos: T[],
   opts: {
     days: DayWindow
     hideShorts: boolean
@@ -65,10 +75,10 @@ export function filterAndSortVideos(
     /** Hide known-duration videos longer than this (seconds). 0 = off */
     maxDurationSec?: number
   },
-): Video[] {
+): T[] {
   const now = opts.now ?? Date.now()
   const cutoff = cutoffForDays(opts.days, now)
-  const q = opts.search?.trim().toLowerCase()
+  const q = opts.search?.trim() ? foldText(opts.search.trim()) : ''
   const sort = opts.sort ?? 'velocity'
   const minViews = opts.minViews ?? 0
   const minVelocity = opts.minVelocity ?? 0
@@ -97,8 +107,8 @@ export function filterAndSortVideos(
     .filter((v) => {
       if (!q) return true
       return (
-        v.title.toLowerCase().includes(q) ||
-        v.channelName.toLowerCase().includes(q)
+        foldText(v.title).includes(q) ||
+        foldText(v.channelName).includes(q)
       )
     })
 
@@ -110,6 +120,17 @@ export function filterAndSortVideos(
       return b.viewCount - a.viewCount
     }
     if (sort === 'views') {
+      if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount
+      return pb - pa
+    }
+    if (sort === 'outlier' || sort === 'subRatio' || sort === 'momentum') {
+      const key =
+        sort === 'outlier' ? 'outlierScore' : sort === 'subRatio' ? 'subRatio' : 'momentum'
+      const ma = a[key]
+      const mb = b[key]
+      if (ma == null && mb != null) return 1
+      if (ma != null && mb == null) return -1
+      if (ma != null && mb != null && ma !== mb) return mb - ma
       if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount
       return pb - pa
     }

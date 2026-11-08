@@ -36,7 +36,7 @@ Axes: dark / roman-serif / neutral
 - Body: Geist, weight 400
 - Mono / outlier: Geist Mono, weight 500 — tabular metrics only
 - Display tracking: −0.03em
-- Type scale anchor: `--text-xl` = 1.375rem (app, not marketing display)
+- Type scale anchor: `--text-xl` = 1.625rem (app, not marketing display). Body is 1.0625rem; the scale was raised one step for legibility.
 
 ## Spacing
 4-point named scale. Values live in `src/dashboard/tokens.css`. Pages must
@@ -75,8 +75,8 @@ use named tokens (`var(--space-md)`), never raw values.
 - Channels tab uses F3 tabular rows instead of F6 cards.
 
 ## Nav and footer
-- Nav: N3 side-rail (left, 12ch, text-only). Collapses to a top bar
-  below 48rem.
+- Nav: N3 side-rail (left, 14rem, text-only; three tabs: Videos, Channels,
+  Custom). Collapses to a top bar below 48rem, wrapping if needed.
 - Footer: Ft2 inline single line.
 
 ## Exports

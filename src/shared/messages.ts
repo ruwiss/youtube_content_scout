@@ -1,12 +1,18 @@
 import type {
   AppSettings,
   Channel,
+  ChannelRow,
+  CustomChannel,
   DayWindow,
   FetchMode,
   FetchProgress,
   MetaInfo,
   ScanProgress,
+  SortMode,
   Video,
+  VideoFlags,
+  VideoRow,
+  VideoView,
 } from './types'
 import { KEEPALIVE_PORT } from './constants'
 
@@ -22,7 +28,10 @@ export type ExtensionMessage =
   | { type: 'channels:status' }
   | { type: 'channels:status:reply'; running: boolean; progress?: ScanProgress }
   | { type: 'channels:list' }
-  | { type: 'channels:list:reply'; channels: Channel[] }
+  | { type: 'channels:list:reply'; channels: ChannelRow[] }
+  /** Replace the tag list on each given channel. */
+  | { type: 'channels:setTags'; channelIds: string[]; tags: string[] }
+  | { type: 'channels:setTags:reply'; updated: number }
   | {
       type: 'channels:setEnabled'
       channelId: string
@@ -68,20 +77,80 @@ export type ExtensionMessage =
       days: DayWindow
       hideShorts: boolean
       search?: string
-      sort?: import('./types').SortMode
+      sort?: SortMode
+      minViews?: number
+      minVelocity?: number
+      minDurationSec?: number
+      maxDurationSec?: number
+      /** Only videos from channels carrying this tag (case-insensitive). Empty = all. */
+      tag?: string
+      /** feed (default): hidden excluded · saved: saved only · hidden: hidden only */
+      view?: VideoView
+      /** Drop videos flagged watched (feed view only) */
+      hideWatched?: boolean
+    }
+  | {
+      type: 'videos:query:reply'
+      videos: VideoRow[]
+      meta: MetaInfo
+      fromCache: boolean
+      /** Unfiltered / stepwise counts so empty state can explain itself */
+      storedCount?: number
+      inWindowCount?: number
+    }
+  | { type: 'videos:setFlags'; videoIds: string[]; flags: Partial<VideoFlags> }
+  | { type: 'videos:setFlags:reply'; updated: number }
+  /** Sent once when the dashboard opens. Rolls lastVisitAt → previousVisitAt. */
+  | { type: 'visit:start' }
+  | { type: 'visit:start:reply'; previousVisitAt?: number }
+  /** Check a Data API key with one cheap call (1 unit). */
+  | { type: 'apikey:test'; apiKey: string }
+  | {
+      type: 'apikey:test:reply'
+      ok: boolean
+      /** key = invalid/forbidden · quota = daily quota used up · network = fetch failed · http = other status */
+      reason?: 'key' | 'quota' | 'network' | 'http'
+      status?: number
+    }
+  /** Estimated Data API units for a refresh before it runs. */
+  | { type: 'quota:estimate'; scope: 'force' | 'stale-only' | 'errors-only' | 'custom' }
+  | {
+      type: 'quota:estimate:reply'
+      /** Channels the run would touch */
+      channels: number
+      /** Estimated units (≈ 2 per channel + subscriber lookups) */
+      units: number
+      /** Units left today before the run */
+      remaining: number
+    }
+  | { type: 'custom:list' }
+  | { type: 'custom:list:reply'; channels: CustomChannel[] }
+  | { type: 'custom:add'; input: string }
+  | { type: 'custom:add:reply'; channel: CustomChannel }
+  | { type: 'custom:remove'; channelId: string }
+  | { type: 'custom:remove:reply'; removed: boolean }
+  | { type: 'custom:fetch' }
+  | { type: 'custom:progress'; completed: number; total: number; errors: number; currentChannel?: string }
+  | { type: 'custom:complete'; updated: number; errors: number; quotaRemaining?: number }
+  | { type: 'custom:error'; message: string }
+  | {
+      type: 'custom:query'
+      days: DayWindow
+      hideShorts: boolean
+      search?: string
+      sort?: SortMode
       minViews?: number
       minVelocity?: number
       minDurationSec?: number
       maxDurationSec?: number
     }
   | {
-      type: 'videos:query:reply'
-      videos: Video[]
-      meta: MetaInfo
-      fromCache: boolean
-      /** Unfiltered / stepwise counts so empty state can explain itself */
-      storedCount?: number
-      inWindowCount?: number
+      type: 'custom:query:reply'
+      videos: VideoRow[]
+      /** Channels on the custom list */
+      channelCount: number
+      /** Stored videos from custom channels, before the day window */
+      storedCount: number
     }
   | { type: 'meta:get' }
   | { type: 'meta:get:reply'; meta: MetaInfo }

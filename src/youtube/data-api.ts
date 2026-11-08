@@ -31,6 +31,8 @@ export interface DataApiChannelResult {
   error?: string
   fatal?: ApiFatal
   rateLimited?: boolean
+  /** Real channel title from the uploads playlist, when any video came back */
+  channelTitle?: string
 }
 
 type Spend = (units: number) => void
@@ -81,10 +83,18 @@ async function listRecentUploads(
   apiKey: string,
   cutoff: number,
   spend: Spend,
-): Promise<{ items: PlaylistItem[]; pages: number; fatal?: ApiFatal; rateLimited?: boolean; error?: string }> {
+): Promise<{
+  items: PlaylistItem[]
+  pages: number
+  channelTitle?: string
+  fatal?: ApiFatal
+  rateLimited?: boolean
+  error?: string
+}> {
   const items: PlaylistItem[] = []
   let pageToken = ''
   let pages = 0
+  let channelTitle: string | undefined
   while (pages < MAX_PAGES) {
     const { status, json, reason } = await apiGet(
       'playlistItems',
@@ -110,6 +120,7 @@ async function listRecentUploads(
         snippet?: {
           title?: string
           publishedAt?: string
+          channelTitle?: string
           resourceId?: { videoId?: string }
           thumbnails?: Record<string, { url?: string }>
         }
@@ -118,6 +129,7 @@ async function listRecentUploads(
     const batch = body.items ?? []
     let crossed = false
     for (const row of batch) {
+      channelTitle ??= row.snippet?.channelTitle || undefined
       const videoId = row.snippet?.resourceId?.videoId
       const publishedAt = Date.parse(row.snippet?.publishedAt || '')
       if (!videoId || !Number.isFinite(publishedAt)) continue
@@ -138,7 +150,7 @@ async function listRecentUploads(
     if (crossed || !body.nextPageToken || !batch.length) break
     pageToken = body.nextPageToken
   }
-  return { items, pages }
+  return { items, pages, channelTitle }
 }
 
 async function fillStats(
@@ -273,6 +285,8 @@ export async function fetchChannelViaDataApi(
     }
   }
 
+  const channelTitle = listed.channelTitle ? dedupeChannelName(listed.channelTitle) : undefined
+  const displayName = dedupeChannelName(channelTitle || channel.name || channel.channelId)
   const videos: Video[] = listed.items.map((item) => {
     const stat = filled.stats.get(item.videoId)
     const duration = stat?.duration ?? null
@@ -282,7 +296,7 @@ export async function fetchChannelViaDataApi(
     return {
       videoId: item.videoId,
       channelId: channel.channelId,
-      channelName: dedupeChannelName(channel.name || channel.channelId),
+      channelName: displayName,
       title: item.title,
       publishedAt: item.publishedAt,
       viewCount: stat?.views ?? 0,
@@ -292,5 +306,91 @@ export async function fetchChannelViaDataApi(
       fetchedAt: now,
     }
   })
-  return { videos, pages: listed.pages, units }
+  return { videos, pages: listed.pages, units, channelTitle }
+}
+
+export interface ChannelStatsResult {
+  /** One entry per requested id that belongs to a successfully fetched batch. subscriberCount is undefined when hidden. */
+  stats: Array<{ channelId: string; subscriberCount?: number }>
+  units: number
+  fatal?: ApiFatal
+  error?: string
+}
+
+/** Subscriber counts via channels.list part=statistics — 1 unit per 50 channels. */
+export async function fetchChannelStatsViaDataApi(
+  channelIds: string[],
+  apiKey: string,
+): Promise<ChannelStatsResult> {
+  const key = apiKey.trim()
+  const ids = [...new Set(channelIds.filter((id) => id.startsWith('UC')))]
+  const stats: ChannelStatsResult['stats'] = []
+  if (!key) return { stats, units: 0, fatal: 'key', error: t().missingApiKey }
+  let units = 0
+  const count: Spend = (n) => {
+    units += n
+  }
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50)
+    const { status, json, reason } = await apiGet(
+      'channels',
+      { part: 'statistics', id: batch.join(','), maxResults: '50' },
+      key,
+      count,
+    )
+    const fatal = fatalOf(reason)
+    if (fatal) {
+      return { stats, units, fatal, error: fatal === 'quota' ? t().quotaExceeded : t().invalidApiKey }
+    }
+    if (status !== 200) return { stats, units, error: scrub(`HTTP ${status}`) }
+    const body = json as {
+      items?: Array<{
+        id?: string
+        statistics?: { subscriberCount?: string; hiddenSubscriberCount?: boolean }
+      }>
+    }
+    const byId = new Map((body.items ?? []).map((row) => [row.id, row.statistics]))
+    for (const id of batch) {
+      const st = byId.get(id)
+      const n = Number(st?.subscriberCount)
+      stats.push({
+        channelId: id,
+        subscriberCount: !st?.hiddenSubscriberCount && Number.isFinite(n) && n > 0 ? n : undefined,
+      })
+    }
+  }
+  return { stats, units }
+}
+
+export interface ApiKeyTestResult {
+  ok: boolean
+  reason?: 'key' | 'quota' | 'network' | 'http'
+  status?: number
+  /** Units actually spent (0 when the request never reached Google) */
+  units: number
+}
+
+/** One 1-unit videos.list call to check a key. The key is never logged. */
+export async function testApiKey(apiKey: string): Promise<ApiKeyTestResult> {
+  const key = apiKey.trim()
+  if (!key) return { ok: false, reason: 'key', units: 0 }
+  let units = 0
+  try {
+    const { status, reason } = await apiGet(
+      'videos',
+      { part: 'id', id: 'dQw4w9WgXcQ' },
+      key,
+      (n) => {
+        units += n
+      },
+    )
+    if (status === 200) return { ok: true, status, units }
+    if (fatalOf(reason) === 'quota') return { ok: false, reason: 'quota', status, units }
+    if (status === 400 || status === 401 || status === 403) {
+      return { ok: false, reason: 'key', status, units }
+    }
+    return { ok: false, reason: 'http', status, units }
+  } catch {
+    return { ok: false, reason: 'network', units }
+  }
 }

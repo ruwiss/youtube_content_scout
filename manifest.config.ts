@@ -23,19 +23,6 @@ export default defineManifest({
     service_worker: 'src/background/service-worker.ts',
     type: 'module',
   },
-  content_scripts: [
-    {
-      matches: ['https://www.youtube.com/*'],
-      js: ['src/content/content.ts'],
-      run_at: 'document_idle',
-    },
-  ],
-  permissions: ['storage', 'unlimitedStorage', 'tabs', 'scripting'],
+  permissions: ['storage', 'unlimitedStorage', 'scripting'],
   host_permissions: ['https://www.youtube.com/*'],
-  web_accessible_resources: [
-    {
-      resources: ['src/dashboard/dashboard.html'],
-      matches: ['https://www.youtube.com/*'],
-    },
-  ],
 })

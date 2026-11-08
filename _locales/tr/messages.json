@@ -4,7 +4,7 @@
     "description": "Eklenti adı"
   },
   "extDescription": {
-    "message": "YouTube aboneliklerindeki son yüklemeleri izlenme ve hıza göre sıralar. API anahtarı gerekmez.",
+    "message": "YouTube aboneliklerindeki yeni videoları izlenme ve hıza göre sıralar. YouTube Data API anahtarı gerekir.",
     "description": "Chrome Web Mağazası ve eklentiler sayfası açıklaması"
   }
 }
