@@ -281,6 +281,58 @@ export type Messages = {
   tagBulkPlaceholder: string,
   tagBulkApply: (n: number) => string,
   tagBulkDone: (n: number, tag: string) => string,
+  folderDefaultName: string
+  foldersAria: string
+  folderNew: string
+  folderMenu: string
+  folderRename: string
+  folderDelete: string
+  folderNamePlaceholder: string
+  folderCreate: string
+  folderSave: string
+  folderNotFound: string
+  folderNameEmpty: string
+  folderNameTaken: string
+  folderLast: string
+  folderDeleteTitle: (name: string) => string
+  folderDeleteBody: (target: string) => string
+  folderMoveAria: (name: string) => string
+  folderMoveTo: (folder: string) => string
+  folderMoved: (name: string, folder: string) => string
+  tabThumbs: string
+  thumbSave: string
+  thumbSaved: string
+  thumbAlreadySaved: string
+  thumbReloadPage: string
+  thumbInvalidInput: string
+  thumbDownloadFailed: string
+  thumbInputPlaceholder: string
+  thumbAddButton: string
+  thumbHint: string
+  thumbIndex: (n: number) => string
+  thumbRefresh: string
+  thumbSearch: string
+  thumbSortScore: string
+  thumbSortScoreTitle: string
+  thumbSortSaved: string
+  thumbScoreTitle: (score: string, baseline: string) => string
+  thumbNoScore: string
+  thumbNoScoreTitle: string
+  thumbEarly: string
+  thumbEarlyTitle: string
+  thumbGone: string
+  thumbGained: (n: string) => string
+  thumbSavedAgo: (rel: string) => string
+  thumbStatsAgo: (rel: string) => string
+  thumbCopyUrl: string
+  thumbUrlCopied: string
+  thumbDownload: string
+  thumbRemove: string
+  thumbRemoveTitle: string
+  thumbRemoveBody: string
+  thumbEmptyTitle: string
+  thumbEmptyBody: string
+  thumbNeedsKey: string
 }
 
 const en: Messages = {
@@ -461,8 +513,8 @@ const en: Messages = {
   customAddPlaceholder: 'Channel link, @handle or UC… id',
   customAddButton: 'Add channel',
   customAddHint:
-    'Only channels you add here show in this tab. Refresh reads the last 14 days; the period filter narrows it.',
-  customRefresh: 'Refresh custom',
+    'Channels are added to the open folder. Refresh reads that folder\'s last 14 days; the period filter narrows it.',
+  customRefresh: 'Refresh folder',
   customRefreshing: 'Refreshing…',
   customProgress: (completed, total, channel) =>
     `Custom channels ${completed}/${total}${channel ? ` · ${channel}` : ''}`,
@@ -470,9 +522,9 @@ const en: Messages = {
     errors ? `Custom channels updated: ${updated}. Failed: ${errors}.` : `Custom channels updated: ${updated}.`,
   customAdded: (name) => `Added ${name}. Refresh to load its videos.`,
   customRemove: 'Remove',
-  customRemoveAria: (name) => `Remove ${name} from custom channels`,
+  customRemoveAria: (name) => `Remove ${name} from this folder`,
   customChannelsLabel: 'Your channels',
-  customEmptyTitle: 'No custom channels yet',
+  customEmptyTitle: 'This folder is empty',
   customEmptyBody: 'Paste a YouTube channel link, an @handle or a UC… id above. Those channels are tracked here only.',
   customNoVideosTitle: 'Nothing in this window',
   customNoVideosBody: (days, stored) => {
@@ -483,7 +535,7 @@ const en: Messages = {
   },
   customInvalidInput: 'That does not look like a YouTube channel link, @handle or UC… id.',
   customUnresolved: 'Could not find that channel on YouTube.',
-  customDuplicate: 'That channel is already in your custom list.',
+  customDuplicate: 'That channel is already in this folder.',
   customEmptyList: 'Add a channel first.',
   customNeedsKey: 'Add an API key in Settings to refresh custom channels',
   tabSettings: 'Settings',
@@ -543,7 +595,7 @@ const en: Messages = {
   quotaEstimate: (u, c, r) => `≈${u.toLocaleString('en-US')} units · ${c.toLocaleString('en-US')} channels · ${r.toLocaleString('en-US')} left today`,
   quotaEstimateOver: 'Not enough quota left today — the refresh will stop early.',
   quotaEstimateLoading: 'Estimating quota…',
-  confirmCustomTitle: 'Refresh custom channels?',
+  confirmCustomTitle: 'Refresh this folder?',
   confirmCustomBody: (n) => `Fetches recent uploads for ${n} custom ${n === 1 ? 'channel' : 'channels'} through the YouTube Data API.`,
   labelChannelSort: 'Sort',
   filtersButton: 'Filters',
@@ -572,6 +624,61 @@ const en: Messages = {
   tagBulkPlaceholder: 'Tag name',
   tagBulkApply: (n) => `Tag ${n} ${n === 1 ? 'channel' : 'channels'}`,
   tagBulkDone: (n, tag) => `Tagged ${n} ${n === 1 ? 'channel' : 'channels'} with “${tag}”.`,
+  folderDefaultName: 'General',
+  foldersAria: 'Channel folders',
+  folderNew: '+ New folder',
+  folderMenu: 'Folder',
+  folderRename: 'Rename folder',
+  folderDelete: 'Delete folder',
+  folderNamePlaceholder: 'Folder name, e.g. AI',
+  folderCreate: 'Create',
+  folderSave: 'Save',
+  folderNotFound: 'That folder no longer exists.',
+  folderNameEmpty: 'Enter a folder name.',
+  folderNameTaken: 'You already have a folder with that name.',
+  folderLast: 'The last folder cannot be deleted.',
+  folderDeleteTitle: (name) => `Delete the folder “${name}”?`,
+  folderDeleteBody: (target) =>
+    `No channels are deleted. Those listed only in this folder move to “${target}”.`,
+  folderMoveAria: (name) => `Move ${name} to another folder`,
+  folderMoveTo: (folder) => `Move to “${folder}”`,
+  folderMoved: (name, folder) => `Moved ${name} to “${folder}”.`,
+  tabThumbs: 'Thumbnails',
+  thumbSave: 'Save thumbnail',
+  thumbSaved: 'Thumbnail saved',
+  thumbAlreadySaved: 'Thumbnail already saved',
+  thumbReloadPage: 'ContentScout was updated. Reload this page to save thumbnails.',
+  thumbInvalidInput: 'That does not look like a YouTube video link.',
+  thumbDownloadFailed: 'Could not download this video\'s thumbnail.',
+  thumbInputPlaceholder: 'YouTube video link',
+  thumbAddButton: 'Save thumbnail',
+  thumbHint:
+    'On YouTube, hover a video and click the button in its top-left corner, or right-click it and choose “Save thumbnail”. The score is the video\'s views divided by what the channel\'s videos usually got when you saved it.',
+  thumbIndex: (n) => `${n} saved ${n === 1 ? 'thumbnail' : 'thumbnails'}`,
+  thumbRefresh: 'Update views',
+  thumbSearch: 'Search title or channel…',
+  thumbSortScore: 'Score',
+  thumbSortScoreTitle: 'Views compared with the channel\'s typical video — fair across big and small channels',
+  thumbSortSaved: 'Last saved',
+  thumbScoreTitle: (score, baseline) =>
+    `${score}× this channel's typical video (${baseline} views when saved)`,
+  thumbNoScore: 'No score',
+  thumbNoScoreTitle: 'No view data yet, or the channel has too few videos to compare with',
+  thumbEarly: 'early',
+  thumbEarlyTitle: 'The video was under a week old at the last update, so the score is still moving',
+  thumbGone: 'Video no longer available',
+  thumbGained: (n) => `+${n} since first reading`,
+  thumbSavedAgo: (rel) => `Saved ${rel}`,
+  thumbStatsAgo: (rel) => `Views read ${rel}`,
+  thumbCopyUrl: 'Copy video link',
+  thumbUrlCopied: 'Video link copied',
+  thumbDownload: 'Download image',
+  thumbRemove: 'Delete',
+  thumbRemoveTitle: 'Delete this thumbnail?',
+  thumbRemoveBody: ' — the saved image and its figures will be deleted.',
+  thumbEmptyTitle: 'No saved thumbnails yet',
+  thumbEmptyBody: 'Save one from YouTube, from a video card here, or by pasting a link above.',
+  thumbNeedsKey: 'Add an API key in Settings to get views and scores',
 }
 
 const tr: Messages = {
@@ -753,8 +860,8 @@ const tr: Messages = {
   customAddPlaceholder: 'Kanal linki, @kullanıcıadı veya UC… id',
   customAddButton: 'Kanal ekle',
   customAddHint:
-    'Bu sekmede yalnızca buraya eklediğin kanallar görünür. Yenileme son 14 günü çeker; dönem filtresi listeyi daraltır.',
-  customRefresh: 'Özel kanalları yenile',
+    'Kanallar açık olan klasöre eklenir. Yenileme bu klasörün son 14 gününü çeker; dönem filtresi listeyi daraltır.',
+  customRefresh: 'Klasörü yenile',
   customRefreshing: 'Yenileniyor…',
   customProgress: (completed, total, channel) =>
     `Özel kanallar ${completed}/${total}${channel ? ` · ${channel}` : ''}`,
@@ -762,9 +869,9 @@ const tr: Messages = {
     errors ? `Özel kanallar güncellendi: ${updated}. Başarısız: ${errors}.` : `Özel kanallar güncellendi: ${updated}.`,
   customAdded: (name) => `${name} eklendi. Videoları için yenile.`,
   customRemove: 'Kaldır',
-  customRemoveAria: (name) => `${name} özel listeden kaldır`,
+  customRemoveAria: (name) => `${name} kanalını bu klasörden kaldır`,
   customChannelsLabel: 'Kanalların',
-  customEmptyTitle: 'Henüz özel kanal yok',
+  customEmptyTitle: 'Bu klasör boş',
   customEmptyBody: 'Yukarıya bir YouTube kanal linki, @kullanıcıadı veya UC… id yapıştır. Bu kanallar yalnızca burada takip edilir.',
   customNoVideosTitle: 'Bu aralıkta içerik yok',
   customNoVideosBody: (days, stored) => {
@@ -775,7 +882,7 @@ const tr: Messages = {
   },
   customInvalidInput: 'Bu bir YouTube kanal linki, @kullanıcıadı ya da UC… id gibi görünmüyor.',
   customUnresolved: 'Bu kanal YouTube üzerinde bulunamadı.',
-  customDuplicate: 'Bu kanal zaten özel listende.',
+  customDuplicate: 'Bu kanal zaten bu klasörde.',
   customEmptyList: 'Önce bir kanal ekle.',
   customNeedsKey: 'Özel kanalları yenilemek için Ayarlar\'dan API anahtarı ekle',
   tabSettings: 'Ayarlar',
@@ -835,7 +942,7 @@ const tr: Messages = {
   quotaEstimate: (u, c, r) => `≈${u.toLocaleString('tr-TR')} birim · ${c.toLocaleString('tr-TR')} kanal · bugün ${r.toLocaleString('tr-TR')} kaldı`,
   quotaEstimateOver: 'Bugün yeterli kota kalmadı — yenileme erken duracak.',
   quotaEstimateLoading: 'Kota tahmin ediliyor…',
-  confirmCustomTitle: 'Özel kanallar yenilensin mi?',
+  confirmCustomTitle: 'Bu klasör yenilensin mi?',
   confirmCustomBody: (n) => `${n} özel kanalın son yüklemelerini YouTube Data API ile getirir.`,
   labelChannelSort: 'Sırala',
   filtersButton: 'Filtreler',
@@ -864,6 +971,61 @@ const tr: Messages = {
   tagBulkPlaceholder: 'Etiket adı',
   tagBulkApply: (n) => `${n} kanalı etiketle`,
   tagBulkDone: (n, tag) => `${n} kanal “${tag}” ile etiketlendi.`,
+  folderDefaultName: 'Genel',
+  foldersAria: 'Kanal klasörleri',
+  folderNew: '+ Yeni klasör',
+  folderMenu: 'Klasör',
+  folderRename: 'Klasörü yeniden adlandır',
+  folderDelete: 'Klasörü sil',
+  folderNamePlaceholder: 'Klasör adı, ör. Yapay Zeka',
+  folderCreate: 'Oluştur',
+  folderSave: 'Kaydet',
+  folderNotFound: 'Bu klasör artık yok.',
+  folderNameEmpty: 'Bir klasör adı gir.',
+  folderNameTaken: 'Bu adda bir klasörün zaten var.',
+  folderLast: 'Son klasör silinemez.',
+  folderDeleteTitle: (name) => `“${name}” klasörü silinsin mi?`,
+  folderDeleteBody: (target) =>
+    `Hiçbir kanal silinmez. Yalnızca bu klasörde olan kanallar “${target}” klasörüne taşınır.`,
+  folderMoveAria: (name) => `${name} kanalını başka klasöre taşı`,
+  folderMoveTo: (folder) => `“${folder}” klasörüne taşı`,
+  folderMoved: (name, folder) => `${name}, “${folder}” klasörüne taşındı.`,
+  tabThumbs: 'Kapaklar',
+  thumbSave: 'Kapağı kaydet',
+  thumbSaved: 'Kapak kaydedildi',
+  thumbAlreadySaved: 'Kapak zaten kayıtlı',
+  thumbReloadPage: 'ContentScout güncellendi. Kapak kaydetmek için bu sayfayı yenile.',
+  thumbInvalidInput: 'Bu bir YouTube video linki gibi görünmüyor.',
+  thumbDownloadFailed: 'Bu videonun kapağı indirilemedi.',
+  thumbInputPlaceholder: 'YouTube video linki',
+  thumbAddButton: 'Kapağı kaydet',
+  thumbHint:
+    'YouTube\'da bir videonun üzerine gelip sol üst köşedeki düğmeye bas ya da sağ tıklayıp “Kapağı kaydet”i seç. Skor, videonun izlenmesinin, kaydettiğin andaki tipik kanal izlenmesine oranıdır.',
+  thumbIndex: (n) => `${n} kayıtlı kapak`,
+  thumbRefresh: 'İzlenmeleri güncelle',
+  thumbSearch: 'Başlık veya kanal ara…',
+  thumbSortScore: 'Skor',
+  thumbSortScoreTitle: 'İzlenmeyi kanalın tipik videosuyla kıyaslar — büyük ve küçük kanallar adil karşılaştırılır',
+  thumbSortSaved: 'Son kaydedilen',
+  thumbScoreTitle: (score, baseline) =>
+    `Bu kanalın tipik videosunun ${score} katı (kaydedildiğinde ${baseline} izlenme)`,
+  thumbNoScore: 'Skor yok',
+  thumbNoScoreTitle: 'Henüz izlenme verisi yok ya da kanalda kıyaslanacak yeterli video yok',
+  thumbEarly: 'erken',
+  thumbEarlyTitle: 'Son güncellemede video bir haftalıktan yeniydi; skor hâlâ değişiyor',
+  thumbGone: 'Video artık yayında değil',
+  thumbGained: (n) => `ilk ölçümden beri +${n}`,
+  thumbSavedAgo: (rel) => `Kaydedildi: ${rel}`,
+  thumbStatsAgo: (rel) => `İzlenme ölçümü: ${rel}`,
+  thumbCopyUrl: 'Video linkini kopyala',
+  thumbUrlCopied: 'Video linki kopyalandı',
+  thumbDownload: 'Görseli indir',
+  thumbRemove: 'Sil',
+  thumbRemoveTitle: 'Bu kapak silinsin mi?',
+  thumbRemoveBody: ' — kayıtlı görsel ve verileri silinecek.',
+  thumbEmptyTitle: 'Henüz kayıtlı kapak yok',
+  thumbEmptyBody: 'YouTube\'dan, buradaki bir video kartından ya da yukarıya link yapıştırarak kaydet.',
+  thumbNeedsKey: 'İzlenme ve skor için Ayarlar\'dan API anahtarı ekle',
 }
 
 const catalogs: Record<Locale, Messages> = { en, tr }

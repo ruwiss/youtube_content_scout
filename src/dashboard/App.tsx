@@ -27,6 +27,9 @@ import {
 import { send } from './send'
 import { useDebounced } from './use-debounced'
 import { useCustomChannels } from './use-custom-channels'
+import { useSavedThumbs } from './use-saved-thumbs'
+import { ThumbsTab } from './ThumbsTab'
+import { FolderBar } from './FolderBar'
 import { VideoCard } from './VideoCard'
 import { PagedCatalogue } from './PagedCatalogue'
 import { ChannelListRow, normalizeTags } from './ChannelListRow'
@@ -43,7 +46,7 @@ import {
 } from './presets'
 import { exportChannelBackup, parseChannelBackup } from './export'
 
-type Tab = 'videos' | 'channels' | 'custom'
+type Tab = 'videos' | 'channels' | 'custom' | 'thumbs'
 type ActionConfirm = 'scan' | 'refresh' | 'import' | 'custom'
 
 export function App() {
@@ -109,11 +112,14 @@ export function App() {
   const importFileRef = useRef<HTMLInputElement>(null)
 
   const custom = useCustomChannels(apiKey, tab === 'custom')
+  const thumbs = useSavedThumbs(apiKey, tab === 'thumbs')
+  /** The two tabs that share the subscription sync status. */
+  const syncTab = tab === 'videos' || tab === 'channels'
 
   const copy = t()
 
   const changeLocale = (next: Locale) => {
-    void persistLocale(next)
+    void persistLocale(next).then(() => send({ type: 'locale:changed' }))
     applyDocumentLocale(next)
     setLocaleState(next)
   }
@@ -268,6 +274,7 @@ export function App() {
     void send<ExtensionMessage>({
       type: 'quota:estimate',
       scope: actionConfirm === 'refresh' ? 'force' : 'custom',
+      folderId: custom.folderId,
     }).then((res) => {
       if (cancelled) return
       setEstimate(
@@ -279,7 +286,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-  }, [actionConfirm])
+  }, [actionConfirm, custom.folderId])
 
   useEffect(() => {
     const listener = (msg: ExtensionMessage) => {
@@ -712,7 +719,9 @@ export function App() {
       ? copy.indexVideos(videos.length, storedCount, meta?.enabledCount ?? 0)
       : tab === 'channels'
         ? copy.indexChannels(filteredChannels.length, enabledInView)
-        : copy.customIndex(custom.channels.length, custom.videos.length)
+        : tab === 'custom'
+          ? copy.customIndex(custom.channels.length, custom.videos.length)
+          : copy.thumbIndex(thumbs.thumbs.length)
 
   const emptyExtra =
     storedCount > 0
@@ -725,10 +734,18 @@ export function App() {
           : copy.emptyNoneInDays(days)
       : ''
 
+  /** Save-cover action shared by the Videos and Custom cards. */
+  const thumbProps = (videoId: string) => ({
+    onSaveThumb: () => void thumbs.save(videoId),
+    thumbSaved: thumbs.savedIds.has(videoId),
+    thumbSaving: thumbs.saving.has(videoId),
+  })
+
   const keyHint = hasKey ? undefined : copy.refreshNeedsKey
   const errCount = meta?.errorCount || lastErrorCount
   const videosResetKey = JSON.stringify(params)
   const customResetKey = JSON.stringify([
+    custom.folderId,
     custom.days,
     custom.hideShorts,
     custom.sort,
@@ -779,9 +796,15 @@ export function App() {
             onClick={() => setTab('custom')}
           >
             {copy.tabCustom}
-            {custom.channels.length ? (
-              <span className="rail-count">{custom.channels.length}</span>
-            ) : null}
+            {custom.totalChannels ? <span className="rail-count">{custom.totalChannels}</span> : null}
+          </button>
+          <button
+            type="button"
+            className={`rail-link ${tab === 'thumbs' ? 'is-active' : ''}`}
+            onClick={() => setTab('thumbs')}
+          >
+            {copy.tabThumbs}
+            {thumbs.thumbs.length ? <span className="rail-count">{thumbs.thumbs.length}</span> : null}
           </button>
           <button
             type="button"
@@ -800,7 +823,7 @@ export function App() {
         <header className="index-head">
           <div className="index-titles">
             <p className="index-line">{indexLine}</p>
-            {tab !== 'custom' ? (
+            {syncTab ? (
               <p className="status-line">
                 <span title={copy.refreshHint}>
                   {copy.syncedPrefix}{' '}
@@ -884,6 +907,17 @@ export function App() {
               >
                 {copy.syncEnabled}
               </button>
+            ) : tab === 'thumbs' ? (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={thumbs.refreshing || !thumbs.thumbs.length || !hasKey}
+                title={hasKey ? undefined : copy.thumbNeedsKey}
+                data-state={thumbs.refreshing ? 'loading' : undefined}
+                onClick={() => void thumbs.refresh(false)}
+              >
+                {thumbs.refreshing ? copy.refreshing : copy.thumbRefresh}
+              </button>
             ) : (
               <button
                 className="btn btn-primary"
@@ -896,7 +930,7 @@ export function App() {
                 {custom.running ? copy.customRefreshing : copy.customRefresh}
               </button>
             )}
-            {fetching && tab !== 'custom' ? (
+            {fetching && syncTab ? (
               <button
                 className="btn btn-secondary"
                 type="button"
@@ -1092,32 +1126,46 @@ export function App() {
               </div>
             ) : null}
           </section>
-        ) : (
-          <VideoToolbar
-            days={custom.days}
-            onDays={custom.setDays}
-            sort={custom.sort}
-            onSort={custom.setSort}
-            search={custom.searchInput}
-            onSearch={custom.setSearchInput}
-            minViews={custom.minViews}
-            onMinViews={custom.setMinViews}
-            minVelocity={custom.minVelocity}
-            onMinVelocity={custom.setMinVelocity}
-            minDur={custom.minDur}
-            onMinDur={custom.setMinDur}
-            maxDur={custom.maxDur}
-            onMaxDur={custom.setMaxDur}
-            hideShorts={custom.hideShorts}
-            onHideShorts={custom.setHideShorts}
-            exportRows={custom.videos}
-          />
-        )}
+        ) : tab === 'custom' ? (
+          <>
+            <FolderBar
+              folders={custom.folders}
+              counts={custom.folderCounts}
+              folderId={custom.folderId}
+              onPick={custom.pickFolder}
+              onAdd={custom.addFolder}
+              onRename={custom.renameFolder}
+              onRemove={custom.removeFolder}
+            />
+            <VideoToolbar
+              days={custom.days}
+              onDays={custom.setDays}
+              sort={custom.sort}
+              onSort={custom.setSort}
+              search={custom.searchInput}
+              onSearch={custom.setSearchInput}
+              minViews={custom.minViews}
+              onMinViews={custom.setMinViews}
+              minVelocity={custom.minVelocity}
+              onMinVelocity={custom.setMinVelocity}
+              minDur={custom.minDur}
+              onMinDur={custom.setMinDur}
+              maxDur={custom.maxDur}
+              onMaxDur={custom.setMaxDur}
+              hideShorts={custom.hideShorts}
+              onHideShorts={custom.setHideShorts}
+              exportRows={custom.videos}
+            />
+          </>
+        ) : null}
 
         {error ? <div className="notice error">{error}</div> : null}
         {scanStatus ? <div className="notice">{scanStatus}</div> : null}
+        {tab !== 'thumbs' && thumbs.notice?.kind === 'error' ? (
+          <div className="notice error">{thumbs.notice.text}</div>
+        ) : null}
 
-        {tab !== 'custom' && fetching ? (
+        {syncTab && fetching ? (
           <div className="notice progress" role="status">
             <div className="notice-body">
               <div>{banner}</div>
@@ -1207,6 +1255,7 @@ export function App() {
                     onFlags={(flags) => updateFlags(v, flags)}
                     onExclude={(e) => disableChannelFromVideo(v.channelId, name, e)}
                     excludeAria={copy.excludeChannelAria(name)}
+                    {...thumbProps(v.videoId)}
                   />
                 )
               }}
@@ -1245,6 +1294,8 @@ export function App() {
               </div>
             )}
           </div>
+        ) : tab === 'thumbs' ? (
+          <ThumbsTab saved={thumbs} hasKey={hasKey} onOpenSettings={() => setSettingsOpen(true)} />
         ) : (
           <div className="custom-sheet">
             <form
@@ -1316,6 +1367,26 @@ export function App() {
                       title={c.feedError || c.handle || c.url}
                     >
                       <span className="chip-name">{c.name}</span>
+                      {custom.folders.length > 1 ? (
+                        <select
+                          className="chip-move"
+                          value=""
+                          title={copy.folderMoveAria(c.name)}
+                          aria-label={copy.folderMoveAria(c.name)}
+                          onChange={(e) => void custom.moveChannel(c, e.target.value)}
+                        >
+                          <option value="" disabled hidden>
+                            →
+                          </option>
+                          {custom.folders
+                            .filter((f) => f.id !== custom.folderId)
+                            .map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {copy.folderMoveTo(f.name)}
+                              </option>
+                            ))}
+                        </select>
+                      ) : null}
                       <button
                         type="button"
                         className="chip-remove"
@@ -1352,7 +1423,7 @@ export function App() {
                 items={custom.videos}
                 resetKey={customResetKey}
                 getKey={(v) => v.videoId}
-                render={(v) => <VideoCard video={v} sort={custom.sort} />}
+                render={(v) => <VideoCard video={v} sort={custom.sort} {...thumbProps(v.videoId)} />}
               />
             )}
           </div>

@@ -108,10 +108,11 @@ export function channelsNeedingSubscribers<
 /** Estimated Data API units: ~2 per channel (playlist page + stats) + 1 per 50 subscriber lookups. */
 export async function estimateRefresh(
   scope: 'force' | 'stale-only' | 'errors-only' | 'custom',
+  folderId?: string,
 ): Promise<{ channels: number; units: number; remaining: number }> {
   const remaining = (await readQuota()).remaining
   if (scope === 'custom') {
-    const list = await getCustomChannels()
+    const list = await getCustomChannels(folderId)
     const subs = channelsNeedingSubscribers(list).length
     return { channels: list.length, units: list.length * 2 + Math.ceil(subs / 50), remaining }
   }

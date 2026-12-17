@@ -609,18 +609,12 @@ a:focus-visible {
 
 .item-drop:hover,
 .item-drop.is-hover {
-  color: var(--color-ink);
+  color: var(--color-danger);
   background: var(--color-paper);
 }
 
 .item-drop:focus-visible {
   opacity: 1;
-}
-
-.item-drop .check-box {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1;
 }
 
 @media (pointer: coarse) {
@@ -1699,4 +1693,96 @@ a:focus-visible {
   .caret {
     transition: none;
   }
+}
+
+/* ── Channel folders ── */
+.folder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  min-width: 0;
+}
+
+.folder-bar .view-tabs {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.folder-bar .view-tab {
+  font-size: var(--text-md);
+}
+
+.chip-move {
+  appearance: none;
+  flex-shrink: 0;
+  align-self: stretch;
+  width: 2.375rem;
+  padding: 0;
+  text-align: center;
+  text-align-last: center;
+  border: 0;
+  border-inline-start: 1px solid var(--color-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chip-move:hover {
+  color: var(--color-ink);
+  background: var(--color-paper-3);
+}
+
+.chip-move:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.chip-move option {
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+}
+
+/* ── Saved thumbnails ── */
+/* Shorts covers are portrait: show the whole image, never a crop. */
+.thumb-item .item-media .thumb-img {
+  object-fit: contain;
+}
+
+.thumb-figures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2xs) var(--space-xs);
+  font-family: var(--font-outlier);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-2);
+}
+
+.thumb-score {
+  font-size: var(--text-lg);
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--color-ink-muted);
+}
+
+.thumb-score.is-above {
+  color: var(--color-accent);
+}
+
+.thumb-score.is-none {
+  font-size: var(--text-sm);
+}
+
+.thumb-early {
+  font-size: var(--text-xs);
+  color: var(--color-warn);
+}
+
+.thumb-gone {
+  font-size: var(--text-xs);
+  color: var(--color-danger);
 }

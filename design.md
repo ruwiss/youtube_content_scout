@@ -75,8 +75,8 @@ use named tokens (`var(--space-md)`), never raw values.
 - Channels tab uses F3 tabular rows instead of F6 cards.
 
 ## Nav and footer
-- Nav: N3 side-rail (left, 14rem, text-only; three tabs: Videos, Channels,
-  Custom). Collapses to a top bar below 48rem, wrapping if needed.
+- Nav: N3 side-rail (left, 14rem, text-only; four tabs: Videos, Channels,
+  Custom, Thumbnails). Collapses to a top bar below 48rem, wrapping if needed.
 - Footer: Ft2 inline single line.
 
 ## Exports

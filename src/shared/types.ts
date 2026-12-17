@@ -46,6 +46,13 @@ export interface ChannelStats {
 
 export type ChannelRow = Channel & ChannelStats
 
+/** A user-made group of custom channels, e.g. one per niche. */
+export interface ChannelFolder {
+  id: string
+  name: string
+  createdAt: number
+}
+
 /**
  * A channel the user added by hand in the Custom tab. Kept apart from the
  * subscription list so it never touches the subscription scan or toggles.
@@ -59,6 +66,11 @@ export interface CustomChannel {
   handle?: string
   url: string
   addedAt: number
+  /**
+   * Folders this channel is listed in. Missing on rows saved before folders
+   * existed — those read as belonging to the first folder.
+   */
+  folderIds?: string[]
   /** Last successful fetch (ms) */
   fetchedAt?: number
   feedStatus?: FeedStatus
@@ -117,6 +129,33 @@ export type VideoRow = Video & VideoMetrics
  * Videos missing the metric sort after those that have it.
  */
 export type SortMode = 'velocity' | 'views' | 'newest' | 'outlier' | 'subRatio' | 'momentum'
+
+/** A cover the user saved. The image itself is stored apart (db/thumb-images). */
+export interface SavedThumb {
+  videoId: string
+  title: string
+  channelName: string
+  channelId?: string
+  isShort: boolean
+  savedAt: number
+  publishedAt?: number
+  /** Latest known view count, and when it was read */
+  views?: number
+  statsAt?: number
+  /** First reading — shows how far the video went after it was saved */
+  firstViews?: number
+  firstStatsAt?: number
+  /** Channel's typical views, frozen at save time. Undefined with too few uploads. */
+  baselineViews?: number
+  /** Set once the baseline was looked up, found or not */
+  baselineAt?: number
+  /** Subscribers at save time */
+  subscribers?: number
+  /** YouTube no longer returns the video (deleted or private) */
+  gone?: boolean
+}
+
+export type ThumbSort = 'score' | 'views' | 'subRatio' | 'saved'
 
 /** Which slice of the store a video query returns. */
 export type VideoView = 'feed' | 'saved' | 'hidden'

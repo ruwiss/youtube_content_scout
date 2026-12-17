@@ -7,7 +7,13 @@ import {
   getAllChannels,
   getAllVideos,
   addQuotaUnits,
+  addCustomFolder,
   getCustomChannels,
+  getCustomFolders,
+  moveCustomChannel,
+  removeCustomFolder,
+  renameCustomFolder,
+  getSavedThumbs,
   getEnabledChannels,
   getSettings,
   getVideoFlags,
@@ -45,12 +51,73 @@ import {
   removeCustomChannel,
   runCustomFetch,
 } from './custom-channels'
-
+import { refreshSavedThumbs, removeThumb, saveThumb } from './saved-thumbs'
 
 chrome.runtime.onInstalled.addListener(() => {
   void openDb()
   void mergePendingScanInBackground()
+  void createContextMenus()
 })
+
+const MENU_LINK = 'save-thumb-link'
+const MENU_PAGE = 'save-thumb-page'
+
+/**
+ * Right-click save: on any YouTube video link, and on the page of the video
+ * being watched. Backs up the hover button, which depends on YouTube's markup.
+ */
+async function createContextMenus(): Promise<void> {
+  await hydrateLocale()
+  await chrome.contextMenus.removeAll()
+  chrome.contextMenus.create({
+    id: MENU_LINK,
+    title: t().thumbSave,
+    contexts: ['link'],
+    targetUrlPatterns: [
+      'https://www.youtube.com/watch?*',
+      'https://www.youtube.com/shorts/*',
+      'https://youtu.be/*',
+    ],
+  })
+  chrome.contextMenus.create({
+    id: MENU_PAGE,
+    title: t().thumbSave,
+    contexts: ['page'],
+    documentUrlPatterns: ['https://www.youtube.com/watch?*', 'https://www.youtube.com/shorts/*'],
+  })
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  const input = info.menuItemId === MENU_PAGE ? info.pageUrl : info.linkUrl
+  if (!input) return
+  void (async () => {
+    await hydrateLocale()
+    let ok = true
+    let text: string
+    try {
+      const { existed } = await saveThumbAndEnrich(input)
+      text = existed ? t().thumbAlreadySaved : t().thumbSaved
+    } catch (e) {
+      ok = false
+      text = e instanceof Error ? e.message : String(e)
+    }
+    if (tab?.id != null) {
+      chrome.tabs.sendMessage(tab.id, { type: 'thumbs:toast', ok, text }).catch(() => {})
+    }
+  })()
+})
+
+/** Save now, read the stats in the background so the click feels instant. */
+async function saveThumbAndEnrich(input: string, hints?: { title?: string; imageUrl?: string }) {
+  const result = await saveThumb(input, hints)
+  if (!result.existed) {
+    broadcast({ type: 'thumbs:changed' })
+    void refreshSavedThumbs({ videoIds: [result.thumb.videoId] })
+      .catch((e) => console.info('[ContentScout] thumbnail stats failed', e))
+      .then(() => broadcast({ type: 'thumbs:changed' }))
+  }
+  return result
+}
 
 /** No popup — the toolbar button opens the dashboard directly. */
 chrome.action.onClicked.addListener(() => {
@@ -172,10 +239,12 @@ async function pingTab(tabId: number): Promise<string | null> {
       const res = (await chrome.tabs.sendMessage(tabId, { type: 'ping' })) as
         | { version?: string }
         | undefined
-      return res?.version ?? ''
+      // The thumbnail script also listens in this tab but never answers a ping.
+      if (res) return res.version ?? ''
     } catch {
-      await sleep(400)
+      /* nobody is listening yet */
     }
+    await sleep(400)
   }
   return null
 }
@@ -399,11 +468,11 @@ async function startVideoFetch(opts: {
 
 let customRunning = false
 
-async function startCustomFetch(): Promise<void> {
+async function startCustomFetch(folderId: string): Promise<void> {
   if (customRunning) return
   customRunning = true
   try {
-    const result = await runCustomFetch((p) => {
+    const result = await runCustomFetch(folderId, (p) => {
       broadcast({
         type: 'custom:progress',
         completed: p.completed,
@@ -561,7 +630,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           break
         }
         case 'quota:estimate': {
-          const est = await estimateRefresh(message.scope)
+          const est = await estimateRefresh(message.scope, message.folderId)
           sendResponse({ type: 'quota:estimate:reply', ...est } satisfies ExtensionMessage)
           break
         }
@@ -790,26 +859,79 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendRe
           sendResponse({
             type: 'custom:list:reply',
             channels: await getCustomChannels(),
+            folders: await getCustomFolders(),
           } satisfies ExtensionMessage)
           break
         }
         case 'custom:add': {
-          const channel = await addCustomChannel(message.input)
+          const channel = await addCustomChannel(message.input, message.folderId)
           sendResponse({ type: 'custom:add:reply', channel } satisfies ExtensionMessage)
           break
         }
         case 'custom:remove': {
-          const removed = await removeCustomChannel(message.channelId)
+          const removed = await removeCustomChannel(message.channelId, message.folderId)
           sendResponse({ type: 'custom:remove:reply', removed } satisfies ExtensionMessage)
           break
         }
         case 'custom:fetch': {
-          void startCustomFetch()
+          void startCustomFetch(message.folderId)
+          sendResponse({ ok: true })
+          break
+        }
+        case 'custom:move': {
+          await moveCustomChannel(message.channelId, message.fromId, message.toId)
+          sendResponse({ ok: true })
+          break
+        }
+        case 'custom:folder:add': {
+          const folderId = await addCustomFolder(message.name)
+          sendResponse({ type: 'custom:folder:reply', folderId } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:folder:rename': {
+          await renameCustomFolder(message.folderId, message.name)
+          sendResponse({
+            type: 'custom:folder:reply',
+            folderId: message.folderId,
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'custom:folder:remove': {
+          const folderId = await removeCustomFolder(message.folderId)
+          sendResponse({ type: 'custom:folder:reply', folderId } satisfies ExtensionMessage)
+          break
+        }
+        case 'thumbs:list': {
+          sendResponse({
+            type: 'thumbs:list:reply',
+            thumbs: await getSavedThumbs(),
+          } satisfies ExtensionMessage)
+          break
+        }
+        case 'thumbs:save': {
+          const result = await saveThumbAndEnrich(message.input, message)
+          sendResponse({ type: 'thumbs:save:reply', ...result } satisfies ExtensionMessage)
+          break
+        }
+        case 'thumbs:remove': {
+          await removeThumb(message.videoId)
+          broadcast({ type: 'thumbs:changed' })
+          sendResponse({ type: 'thumbs:remove:reply' } satisfies ExtensionMessage)
+          break
+        }
+        case 'thumbs:refresh': {
+          const error = await refreshSavedThumbs({ staleOnly: message.staleOnly })
+          sendResponse({ type: 'thumbs:refresh:reply', error } satisfies ExtensionMessage)
+          break
+        }
+        case 'locale:changed': {
+          await createContextMenus()
           sendResponse({ ok: true })
           break
         }
         case 'custom:query': {
           const result = await queryCustomVideos({
+            folderId: message.folderId,
             days: message.days,
             hideShorts: message.hideShorts,
             search: message.search,

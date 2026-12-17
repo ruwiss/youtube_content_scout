@@ -19,16 +19,22 @@ interface Props {
   /** When set, hide / save / watched actions are shown on hover and focus */
   onFlags?: (flags: Partial<VideoFlags>) => void
   view?: VideoView
+  /** When set, a save-cover action is shown on hover and focus */
+  onSaveThumb?: () => void
+  thumbSaved?: boolean
+  thumbSaving?: boolean
 }
 
-function ActionButton({
+export function ActionButton({
   label,
   pressed,
+  disabled,
   onClick,
   children,
 }: {
   label: string
   pressed?: boolean
+  disabled?: boolean
   onClick: () => void
   children: ReactNode
 }) {
@@ -39,11 +45,12 @@ function ActionButton({
       title={label}
       aria-label={label}
       aria-pressed={pressed}
+      aria-disabled={disabled}
       onClick={(e) => {
         // The card is a link — never let an action open the video.
         e.preventDefault()
         e.stopPropagation()
-        onClick()
+        if (!disabled) onClick()
       }}
     >
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
@@ -53,7 +60,7 @@ function ActionButton({
   )
 }
 
-const stroke = {
+export const iconStroke = {
   fill: 'none',
   stroke: 'currentColor',
   strokeWidth: 1.5,
@@ -81,7 +88,17 @@ function metricText(v: VideoRow, sort: SortMode): ReactNode {
   }
 }
 
-export function VideoCard({ video: v, sort, onExclude, excludeAria, onFlags, view = 'feed' }: Props) {
+export function VideoCard({
+  video: v,
+  sort,
+  onExclude,
+  excludeAria,
+  onFlags,
+  view = 'feed',
+  onSaveThumb,
+  thumbSaved,
+  thumbSaving,
+}: Props) {
   const copy = t()
   const channel = dedupeChannelName(v.channelName)
   const duration = v.durationSeconds != null && v.durationSeconds > 0 ? formatDuration(v.durationSeconds) : ''
@@ -122,41 +139,55 @@ export function VideoCard({ video: v, sort, onExclude, excludeAria, onFlags, vie
             aria-label={excludeAria ?? copy.excludeChannelTitle}
             onClick={onExclude}
           >
-            <span className="check-box" aria-hidden>
-              ✓
-            </span>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+              <path {...iconStroke} strokeWidth={2} d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
           </button>
         ) : null}
-        {onFlags ? (
+        {onFlags || onSaveThumb ? (
           <div className="item-actions">
-            {view === 'hidden' ? (
-              <ActionButton label={copy.actionUnhide} onClick={() => onFlags({ hidden: false })}>
-                <path {...stroke} d="M1.5 8s2.3-4.5 6.5-4.5S14.5 8 14.5 8 12.200 12.500 8 12.500 1.5 8 1.5 8Z" />
-                <circle {...stroke} cx="8" cy="8" r="2" />
+            {onFlags ? (
+              <>
+                {view === 'hidden' ? (
+                  <ActionButton label={copy.actionUnhide} onClick={() => onFlags({ hidden: false })}>
+                    <path {...iconStroke} d="M1.5 8s2.3-4.5 6.5-4.5S14.5 8 14.5 8 12.200 12.500 8 12.500 1.5 8 1.5 8Z" />
+                    <circle {...iconStroke} cx="8" cy="8" r="2" />
+                  </ActionButton>
+                ) : (
+                  <ActionButton label={copy.actionHide} onClick={() => onFlags({ hidden: true })}>
+                    <path {...iconStroke} d="M2 2l12 12M6.200 4.100A6.500 6.500 0 0 1 8 3.500c4.200 0 6.500 4.500 6.500 4.500a10 10 0 0 1-2 2.500M4 5.600A10 10 0 0 0 1.500 8S3.800 12.500 8 12.500c.9 0 1.700-.2 2.400-.5" />
+                  </ActionButton>
+                )}
+                <ActionButton
+                  label={flags.saved ? copy.actionUnsave : copy.actionSave}
+                  pressed={Boolean(flags.saved)}
+                  onClick={() => onFlags({ saved: !flags.saved })}
+                >
+                  <path
+                    {...iconStroke}
+                    fill={flags.saved ? 'currentColor' : 'none'}
+                    d="M4 2.500h8v11l-4-3-4 3v-11Z"
+                  />
+                </ActionButton>
+                <ActionButton
+                  label={flags.watched ? copy.actionUnwatched : copy.actionWatched}
+                  pressed={Boolean(flags.watched)}
+                  onClick={() => onFlags({ watched: !flags.watched })}
+                >
+                  <path {...iconStroke} d="M2.500 8.500l3.500 3.500 7.500-8" />
+                </ActionButton>
+              </>
+            ) : null}
+            {onSaveThumb ? (
+              <ActionButton
+                label={thumbSaved ? copy.thumbAlreadySaved : copy.thumbSave}
+                pressed={Boolean(thumbSaved)}
+                disabled={thumbSaved || thumbSaving}
+                onClick={onSaveThumb}
+              >
+                <path {...iconStroke} d="M2 3.500h12v9H2zM2.500 11L6 7.500 8.500 10 10 8.500l3.500 3" />
               </ActionButton>
-            ) : (
-              <ActionButton label={copy.actionHide} onClick={() => onFlags({ hidden: true })}>
-                <path {...stroke} d="M2 2l12 12M6.200 4.100A6.500 6.500 0 0 1 8 3.500c4.200 0 6.500 4.500 6.500 4.500a10 10 0 0 1-2 2.500M4 5.600A10 10 0 0 0 1.500 8S3.800 12.500 8 12.500c.9 0 1.700-.2 2.400-.5" />
-              </ActionButton>
-            )}
-            <ActionButton
-              label={flags.saved ? copy.actionUnsave : copy.actionSave}
-              pressed={Boolean(flags.saved)}
-              onClick={() => onFlags({ saved: !flags.saved })}
-            >
-              <path
-                {...stroke}
-                fill={flags.saved ? 'currentColor' : 'none'}
-                d="M4 2.500h8v11l-4-3-4 3v-11Z"
-              />
-            </ActionButton>
-            <ActionButton
-              label={flags.watched ? copy.actionUnwatched : copy.actionWatched}
-              pressed={Boolean(flags.watched)}
-              onClick={() => onFlags({ watched: !flags.watched })}
-            >
-              <path {...stroke} d="M2.500 8.500l3.500 3.500 7.500-8" />
-            </ActionButton>
+            ) : null}
           </div>
         ) : null}
       </div>

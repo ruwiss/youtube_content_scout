@@ -1,4 +1,13 @@
-import type { AppSettings, Channel, CustomChannel, Video, VideoFlags } from '../shared/types'
+import type {
+  AppSettings,
+  Channel,
+  ChannelFolder,
+  CustomChannel,
+  SavedThumb,
+  Video,
+  VideoFlags,
+} from '../shared/types'
+import { t } from '../shared/i18n'
 import { DEFAULT_SETTINGS } from '../shared/constants'
 import { dedupeChannelName } from '../shared/channel-display'
 import { SHORT_MAX_SECONDS, titleLooksLikeShort } from '../shared/parse-helpers'
@@ -23,6 +32,8 @@ const K = {
   videos: 'store.videos',
   meta: 'store.meta',
   custom: 'store.customChannels',
+  folders: 'store.customFolders',
+  thumbs: 'store.savedThumbs',
   flags: 'store.videoFlags',
 } as const
 
@@ -760,19 +771,133 @@ async function writeCustomRaw(list: CustomChannel[]): Promise<void> {
   await area().set({ [K.custom]: list })
 }
 
-export async function getCustomChannels(): Promise<CustomChannel[]> {
-  const rows = await readCustomRaw()
-  return rows.sort((a, b) => a.name.localeCompare(b.name))
+/** Folders in creation order. Creates the first one on demand, so there is always one. */
+async function ensureFoldersRaw(): Promise<ChannelFolder[]> {
+  const r = await area().get(K.folders)
+  const stored = (r[K.folders] as ChannelFolder[] | undefined) ?? []
+  if (stored.length) return stored
+  const first = [{ id: 'default', name: t().folderDefaultName, createdAt: Date.now() }]
+  await area().set({ [K.folders]: first })
+  return first
 }
 
-/** Append a new custom channel. Returns false if the id is already listed. */
-export async function addCustomChannelRow(channel: CustomChannel): Promise<boolean> {
+export async function getCustomFolders(): Promise<ChannelFolder[]> {
+  return enqueue(ensureFoldersRaw)
+}
+
+/** Folders a channel belongs to; rows without a valid one sit in the first folder. */
+function folderIdsOf(c: CustomChannel, folders: ChannelFolder[]): string[] {
+  const valid = (c.folderIds ?? []).filter((id) => folders.some((f) => f.id === id))
+  return valid.length ? valid : [folders[0].id]
+}
+
+function requireFolder(folders: ChannelFolder[], folderId: string): ChannelFolder {
+  const folder = folders.find((f) => f.id === folderId)
+  if (!folder) throw new Error(t().folderNotFound)
+  return folder
+}
+
+function cleanFolderName(raw: string, others: ChannelFolder[]): string {
+  const name = raw.replace(/\s+/g, ' ').trim().slice(0, 40)
+  if (!name) throw new Error(t().folderNameEmpty)
+  const key = name.toLocaleLowerCase()
+  if (others.some((f) => f.name.toLocaleLowerCase() === key)) throw new Error(t().folderNameTaken)
+  return name
+}
+
+export async function addCustomFolder(rawName: string): Promise<string> {
   return enqueue(async () => {
+    const folders = await ensureFoldersRaw()
+    const folder = {
+      id: crypto.randomUUID(),
+      name: cleanFolderName(rawName, folders),
+      createdAt: Date.now(),
+    }
+    await area().set({ [K.folders]: [...folders, folder] })
+    return folder.id
+  })
+}
+
+export async function renameCustomFolder(folderId: string, rawName: string): Promise<void> {
+  await enqueue(async () => {
+    const folders = await ensureFoldersRaw()
+    requireFolder(folders, folderId)
+    const name = cleanFolderName(rawName, folders.filter((f) => f.id !== folderId))
+    await area().set({
+      [K.folders]: folders.map((f) => (f.id === folderId ? { ...f, name } : f)),
+    })
+  })
+}
+
+/**
+ * Delete a folder, never its channels: those listed nowhere else move to the
+ * first remaining folder. Returns that folder's id.
+ */
+export async function removeCustomFolder(folderId: string): Promise<string> {
+  return enqueue(async () => {
+    const folders = await ensureFoldersRaw()
+    requireFolder(folders, folderId)
+    const rest = folders.filter((f) => f.id !== folderId)
+    if (!rest.length) throw new Error(t().folderLast)
+    const channels = (await readCustomRaw()).map((c) => {
+      const left = folderIdsOf(c, folders).filter((id) => id !== folderId)
+      return { ...c, folderIds: left.length ? left : [rest[0].id] }
+    })
+    // One write, so folders and memberships cannot get out of step.
+    await area().set({ [K.custom]: channels, [K.folders]: rest })
+    return rest[0].id
+  })
+}
+
+/** Custom channels with folderIds filled in; pass a folder id for that folder only. */
+export async function getCustomChannels(folderId?: string): Promise<CustomChannel[]> {
+  const folders = await getCustomFolders()
+  return (await readCustomRaw())
+    .map((c) => ({ ...c, folderIds: folderIdsOf(c, folders) }))
+    .filter((c) => !folderId || c.folderIds.includes(folderId))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * List a channel in a folder. A channel already tracked in another folder keeps
+ * its row (and videos) and is just listed here too. Undefined = already in this folder.
+ */
+export async function addCustomChannelRow(
+  channel: CustomChannel,
+  folderId: string,
+): Promise<CustomChannel | undefined> {
+  return enqueue(async () => {
+    const folders = await ensureFoldersRaw()
+    requireFolder(folders, folderId)
     const all = await readCustomRaw()
-    if (all.some((c) => c.channelId === channel.channelId)) return false
-    all.push(channel)
+    const idx = all.findIndex((c) => c.channelId === channel.channelId)
+    const base = idx === -1 ? channel : all[idx]
+    const current = idx === -1 ? [] : folderIdsOf(base, folders)
+    if (current.includes(folderId)) return undefined
+    const row = { ...base, folderIds: [...current, folderId] }
+    if (idx === -1) all.push(row)
+    else all[idx] = row
     await writeCustomRaw(all)
-    return true
+    return row
+  })
+}
+
+export async function moveCustomChannel(
+  channelId: string,
+  fromId: string,
+  toId: string,
+): Promise<void> {
+  await enqueue(async () => {
+    const folders = await ensureFoldersRaw()
+    requireFolder(folders, toId)
+    const all = await readCustomRaw()
+    await writeCustomRaw(
+      all.map((c) => {
+        if (c.channelId !== channelId) return c
+        const kept = folderIdsOf(c, folders).filter((id) => id !== fromId && id !== toId)
+        return { ...c, folderIds: [...kept, toId] }
+      }),
+    )
   })
 }
 
@@ -789,20 +914,65 @@ export async function patchCustomChannel(
   })
 }
 
-export async function removeCustomChannelRow(channelId: string): Promise<boolean> {
+/** Take a channel out of a folder. 'dropped' = no folder lists it any more, row deleted. */
+export async function removeCustomChannelRow(
+  channelId: string,
+  folderId: string,
+): Promise<'unlisted' | 'dropped' | undefined> {
   return enqueue(async () => {
+    const folders = await ensureFoldersRaw()
     const all = await readCustomRaw()
-    const next = all.filter((c) => c.channelId !== channelId)
-    if (next.length === all.length) return false
-    await writeCustomRaw(next)
-    return true
+    const row = all.find((c) => c.channelId === channelId)
+    if (!row) return undefined
+    const current = folderIdsOf(row, folders)
+    const left = current.filter((id) => id !== folderId)
+    if (left.length === current.length) return undefined
+    await writeCustomRaw(
+      left.length
+        ? all.map((c) => (c === row ? { ...c, folderIds: left } : c))
+        : all.filter((c) => c !== row),
+    )
+    return left.length ? 'unlisted' : 'dropped'
   })
 }
 
-/** Videos from custom channels only (may overlap with subscriptions by id). */
-export async function getVideosForCustomChannels(): Promise<Video[]> {
-  const ids = new Set((await readCustomRaw()).map((c) => c.channelId))
-  if (!ids.size) return []
-  const videos = await readVideosRaw()
-  return videos.filter((v) => ids.has(v.channelId))
+/* ── Saved thumbnails (metadata; images live in thumb-images.ts) ── */
+
+async function readThumbsRaw(): Promise<SavedThumb[]> {
+  const r = await area().get(K.thumbs)
+  return (r[K.thumbs] as SavedThumb[] | undefined) ?? []
 }
+
+export async function getSavedThumbs(): Promise<SavedThumb[]> {
+  return readThumbsRaw()
+}
+
+/** Append a cover; an existing entry for the video is left untouched. */
+export async function addSavedThumb(thumb: SavedThumb): Promise<void> {
+  await enqueue(async () => {
+    const all = await readThumbsRaw()
+    if (all.some((x) => x.videoId === thumb.videoId)) return
+    await area().set({ [K.thumbs]: [...all, thumb] })
+  })
+}
+
+export async function patchSavedThumbs(
+  patches: Map<string, (prev: SavedThumb) => SavedThumb>,
+): Promise<void> {
+  if (!patches.size) return
+  await enqueue(async () => {
+    const all = await readThumbsRaw()
+    await area().set({
+      [K.thumbs]: all.map((x) => patches.get(x.videoId)?.(x) ?? x),
+    })
+  })
+}
+
+export async function removeSavedThumb(videoId: string): Promise<void> {
+  await enqueue(async () => {
+    const all = await readThumbsRaw()
+    await area().set({ [K.thumbs]: all.filter((x) => x.videoId !== videoId) })
+  })
+}
+
+

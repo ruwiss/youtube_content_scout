@@ -4,7 +4,7 @@
 
 ContentScout is a Manifest V3 extension for people with large subscription lists. It scans `youtube.com/feed/channels` for your subscriptions, then refreshes recent uploads through the YouTube Data API v3. You filter by day window (1 / 3 / 5 / 7 / all), min views, min views per hour, duration, Shorts, tags, and search. Sort modes: pace (views per hour), total views, newest, outlier (views / channel median), sub-ratio (views / subscribers), momentum (views per hour between the last two refreshes).
 
-Other features: hide / save / watched marks, a "New" badge, channel tags and stats, disabling inactive channels, channel import/export (JSON), video export (CSV/JSON), and a Custom tab for channels you are not subscribed to.
+Other features: hide / save / watched marks, a "New" badge, channel tags and stats, disabling inactive channels, channel import/export (JSON), video export (CSV/JSON), a Custom tab with folders for channels you are not subscribed to, and a Thumbnails tab that stores covers saved from YouTube with a score (views / channel's typical views).
 
 It is not a hosted SaaS product. There is no first-party backend.
 
@@ -16,7 +16,7 @@ It is not a hosted SaaS product. There is no first-party backend.
 - API key: required. A YouTube Data API v3 key from the user's own Google Cloud project, stored in `chrome.storage.local`
 - Quota: default 10,000 units/day (resets midnight Pacific); about 2 units per channel plus 1 per 50 channels per refresh
 - Storage: IndexedDB for channels and videos. `chrome.storage.local` for settings, locale, and API key
-- Network: `youtube.com` (subscription scan) and `googleapis.com/youtube/v3` (Data API, credentials omitted)
+- Network: `youtube.com` (subscription scan, video titles), `i.ytimg.com` (thumbnails) and `googleapis.com/youtube/v3` (Data API, credentials omitted)
 - Auth: the signed-in YouTube session is used only to scan subscriptions
 - License: MIT
 - Typical load: hundreds of channels, up to 14 parallel workers, backoff on HTTP 429

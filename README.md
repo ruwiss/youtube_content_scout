@@ -27,9 +27,20 @@ ContentScout scans `/feed/channels` for your subscriptions, then refreshes recen
 - Disable channels, including inactive ones, so they stay out of refreshes
 - Import and export the channel list as JSON
 - Export the current video list as CSV or JSON
-- Track channels you are not subscribed to in the Custom tab
+- Track channels you are not subscribed to in the Custom tab, grouped into folders (one per niche, for example). Each folder refreshes on its own; deleting a folder moves its channels instead of deleting them
+- Save thumbnails you like from YouTube (hover button or right-click), from a video card, or by pasting a link, and rank them by how well the video did
 
 The filters only act on what is already stored. Refresh videos to pull the last two weeks from enabled channels.
+
+### Saved thumbnails
+
+The image file itself is stored, so it survives the uploader swapping the cover or deleting the video. Each one keeps the video link and a score:
+
+`score = current views / the channel's typical views when you saved it`
+
+Typical views is the median of the channel's last 50 uploads of the same format (Shorts and long videos are kept apart), skipping uploads younger than a week. 1× is an average video for that channel. The score is marked "early" while the video is under a week old. Views are re-read when you open the tab if they are over a day old. Views also depend on the topic and title, so read the score as a hint about the cover, not proof.
+
+Saving costs 4 to 5 units; updating views costs 1 unit per 50 thumbnails.
 
 ## Get a YouTube Data API key
 
@@ -65,9 +76,9 @@ pnpm build
 | Quota | About 2 units per channel plus 1 per 50 channels; estimate shown before refresh |
 | Video rows | Stay until you hit Refresh; rows older than 14 days are dropped |
 | Storage | IndexedDB and `chrome.storage.local` in the browser |
-| Network | `youtube.com` (subscription scan) and `googleapis.com` (Data API) |
+| Network | `youtube.com` (subscription scan, video titles), `i.ytimg.com` (thumbnails) and `googleapis.com` (Data API) |
 
-The content script is injected into `youtube.com` only to scan subscriptions.
+Two content scripts run on `youtube.com`: the subscription scanner, injected only for a scan, and the save-thumbnail button.
 
 ## Privacy
 

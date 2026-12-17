@@ -1,12 +1,14 @@
 import type {
   AppSettings,
   Channel,
+  ChannelFolder,
   ChannelRow,
   CustomChannel,
   DayWindow,
   FetchMode,
   FetchProgress,
   MetaInfo,
+  SavedThumb,
   ScanProgress,
   SortMode,
   Video,
@@ -113,7 +115,7 @@ export type ExtensionMessage =
       status?: number
     }
   /** Estimated Data API units for a refresh before it runs. */
-  | { type: 'quota:estimate'; scope: 'force' | 'stale-only' | 'errors-only' | 'custom' }
+  | { type: 'quota:estimate'; scope: 'force' | 'stale-only' | 'errors-only' | 'custom'; folderId?: string }
   | {
       type: 'quota:estimate:reply'
       /** Channels the run would touch */
@@ -124,17 +126,26 @@ export type ExtensionMessage =
       remaining: number
     }
   | { type: 'custom:list' }
-  | { type: 'custom:list:reply'; channels: CustomChannel[] }
-  | { type: 'custom:add'; input: string }
+  /** Every custom channel (folderIds always filled in) and every folder. */
+  | { type: 'custom:list:reply'; channels: CustomChannel[]; folders: ChannelFolder[] }
+  | { type: 'custom:add'; input: string; folderId: string }
   | { type: 'custom:add:reply'; channel: CustomChannel }
-  | { type: 'custom:remove'; channelId: string }
+  /** Takes the channel out of one folder; it is dropped once no folder lists it. */
+  | { type: 'custom:remove'; channelId: string; folderId: string }
   | { type: 'custom:remove:reply'; removed: boolean }
-  | { type: 'custom:fetch' }
+  | { type: 'custom:move'; channelId: string; fromId: string; toId: string }
+  | { type: 'custom:folder:add'; name: string }
+  | { type: 'custom:folder:rename'; folderId: string; name: string }
+  /** Deletes the folder only — its channels move to the first remaining folder. */
+  | { type: 'custom:folder:remove'; folderId: string }
+  | { type: 'custom:folder:reply'; folderId: string }
+  | { type: 'custom:fetch'; folderId: string }
   | { type: 'custom:progress'; completed: number; total: number; errors: number; currentChannel?: string }
   | { type: 'custom:complete'; updated: number; errors: number; quotaRemaining?: number }
   | { type: 'custom:error'; message: string }
   | {
       type: 'custom:query'
+      folderId: string
       days: DayWindow
       hideShorts: boolean
       search?: string
@@ -147,11 +158,26 @@ export type ExtensionMessage =
   | {
       type: 'custom:query:reply'
       videos: VideoRow[]
-      /** Channels on the custom list */
+      /** Channels in the folder */
       channelCount: number
       /** Stored videos from custom channels, before the day window */
       storedCount: number
     }
+  | { type: 'thumbs:list' }
+  | { type: 'thumbs:list:reply'; thumbs: SavedThumb[] }
+  /** Save a cover by video link or id. The hints come from the page it was clicked on. */
+  | { type: 'thumbs:save'; input: string; title?: string; imageUrl?: string }
+  | { type: 'thumbs:save:reply'; thumb: SavedThumb; existed: boolean }
+  | { type: 'thumbs:remove'; videoId: string }
+  | { type: 'thumbs:remove:reply' }
+  /** Re-read view counts (1 unit per 50 covers). staleOnly skips fresh ones. */
+  | { type: 'thumbs:refresh'; staleOnly?: boolean }
+  | { type: 'thumbs:refresh:reply'; error?: string }
+  /** Broadcast: the saved list changed */
+  | { type: 'thumbs:changed' }
+  /** To a YouTube tab: result of a right-click save */
+  | { type: 'thumbs:toast'; ok: boolean; text: string }
+  | { type: 'locale:changed' }
   | { type: 'meta:get' }
   | { type: 'meta:get:reply'; meta: MetaInfo }
   | { type: 'settings:get' }

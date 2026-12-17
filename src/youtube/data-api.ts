@@ -2,6 +2,7 @@ import { FETCH_WINDOW_DAYS } from '../shared/constants'
 import type { Channel, Video } from '../shared/types'
 import { dedupeChannelName } from '../shared/channel-display'
 import { cutoffForDays } from '../shared/filter-sort'
+import type { BaselineSample } from '../shared/saved-thumbs'
 import { t } from '../shared/i18n'
 import { SHORT_MAX_SECONDS, titleLooksLikeShort } from '../shared/parse-helpers'
 import { normalizeThumbnailUrl } from '../shared/thumbnails'
@@ -20,6 +21,12 @@ export function parseIsoDuration(iso: string | null | undefined): number | null 
   const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(iso)
   if (!m || (!m[1] && !m[2] && !m[3])) return null
   return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0)
+}
+
+function looksShort(title: string, duration: number | null): boolean {
+  return (
+    titleLooksLikeShort(title) || (duration != null && duration > 0 && duration <= SHORT_MAX_SECONDS)
+  )
 }
 
 export type ApiFatal = 'quota' | 'key'
@@ -83,6 +90,7 @@ async function listRecentUploads(
   apiKey: string,
   cutoff: number,
   spend: Spend,
+  maxPages = MAX_PAGES,
 ): Promise<{
   items: PlaylistItem[]
   pages: number
@@ -95,7 +103,7 @@ async function listRecentUploads(
   let pageToken = ''
   let pages = 0
   let channelTitle: string | undefined
-  while (pages < MAX_PAGES) {
+  while (pages < maxPages) {
     const { status, json, reason } = await apiGet(
       'playlistItems',
       {
@@ -290,9 +298,7 @@ export async function fetchChannelViaDataApi(
   const videos: Video[] = listed.items.map((item) => {
     const stat = filled.stats.get(item.videoId)
     const duration = stat?.duration ?? null
-    const isShort =
-      titleLooksLikeShort(item.title) ||
-      (duration != null && duration > 0 && duration <= SHORT_MAX_SECONDS)
+    const isShort = looksShort(item.title, duration)
     return {
       videoId: item.videoId,
       channelId: channel.channelId,
@@ -307,6 +313,104 @@ export async function fetchChannelViaDataApi(
     }
   })
   return { videos, pages: listed.pages, units, channelTitle }
+}
+
+export interface VideoDetails {
+  videoId: string
+  title: string
+  channelId: string
+  channelName: string
+  publishedAt?: number
+  /** Undefined when the uploader hides the count */
+  views?: number
+  isShort: boolean
+}
+
+export interface VideoDetailsResult {
+  /** Ids in successfully answered batches; those without details no longer exist publicly */
+  checked: string[]
+  details: Map<string, VideoDetails>
+  units: number
+  fatal?: ApiFatal
+  error?: string
+}
+
+/** Title, channel and current views for any videos — 1 unit per 50. */
+export async function fetchVideoDetailsViaDataApi(
+  videoIds: string[],
+  apiKey: string,
+): Promise<VideoDetailsResult> {
+  const result: VideoDetailsResult = { checked: [], details: new Map(), units: 0 }
+  const key = apiKey.trim()
+  if (!key) return { ...result, fatal: 'key', error: t().missingApiKey }
+  for (let i = 0; i < videoIds.length; i += 50) {
+    const batch = videoIds.slice(i, i + 50)
+    const { status, json, reason } = await apiGet(
+      'videos',
+      { part: 'snippet,statistics,contentDetails', id: batch.join(','), maxResults: '50' },
+      key,
+      (n) => {
+        result.units += n
+      },
+    )
+    const fatal = fatalOf(reason)
+    if (fatal) {
+      return { ...result, fatal, error: fatal === 'quota' ? t().quotaExceeded : t().invalidApiKey }
+    }
+    if (status !== 200) return { ...result, error: scrub(`HTTP ${status}`) }
+    const body = json as {
+      items?: Array<{
+        id?: string
+        snippet?: { title?: string; channelId?: string; channelTitle?: string; publishedAt?: string }
+        statistics?: { viewCount?: string }
+        contentDetails?: { duration?: string }
+      }>
+    }
+    for (const row of body.items ?? []) {
+      if (!row.id) continue
+      const title = row.snippet?.title || row.id
+      const publishedAt = Date.parse(row.snippet?.publishedAt || '')
+      const views = Number(row.statistics?.viewCount)
+      result.details.set(row.id, {
+        videoId: row.id,
+        title,
+        channelId: row.snippet?.channelId || '',
+        channelName: dedupeChannelName(row.snippet?.channelTitle || ''),
+        publishedAt: Number.isFinite(publishedAt) ? publishedAt : undefined,
+        views: Number.isFinite(views) ? views : undefined,
+        isShort: looksShort(title, parseIsoDuration(row.contentDetails?.duration)),
+      })
+    }
+    result.checked.push(...batch)
+  }
+  return result
+}
+
+/** Views of the channel's last 50 uploads, whatever their age — 2 units. */
+export async function fetchRecentUploadViews(
+  channelId: string,
+  apiKey: string,
+): Promise<{ samples: BaselineSample[]; units: number; error?: string }> {
+  let units = 0
+  const count: Spend = (n) => {
+    units += n
+  }
+  const playlistId = uploadsPlaylistId(channelId)
+  if (!playlistId) return { samples: [], units, error: t().invalidChannelId }
+  const listed = await listRecentUploads(playlistId, apiKey.trim(), 0, count, 1)
+  if (listed.error) return { samples: [], units, error: listed.error }
+  const filled = await fillStats(listed.items, apiKey.trim(), count)
+  if (filled.error) return { samples: [], units, error: filled.error }
+  const samples = listed.items.map((item) => {
+    const stat = filled.stats.get(item.videoId)
+    return {
+      videoId: item.videoId,
+      publishedAt: item.publishedAt,
+      views: stat?.views ?? 0,
+      isShort: looksShort(item.title, stat?.duration ?? null),
+    }
+  })
+  return { samples, units }
 }
 
 export interface ChannelStatsResult {

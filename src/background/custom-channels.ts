@@ -78,7 +78,7 @@ export function parseChannelInput(raw: string): ParsedChannelInput | null {
  * Resolve the input to a UC id (no API quota used — same page scrape the
  * subscription scan relies on) and store it. Videos are fetched later.
  */
-export async function addCustomChannel(raw: string): Promise<CustomChannel> {
+export async function addCustomChannel(raw: string, folderId: string): Promise<CustomChannel> {
   await hydrateLocale()
   const parsed = parseChannelInput(raw)
   if (!parsed) throw new Error(t().customInvalidInput)
@@ -113,15 +113,18 @@ export async function addCustomChannel(raw: string): Promise<CustomChannel> {
     addedAt: Date.now(),
     feedStatus: 'pending',
   }
-  const added = await addCustomChannelRow(entry)
-  if (!added) throw new Error(t().customDuplicate)
-  return entry
+  const row = await addCustomChannelRow(entry, folderId)
+  if (!row) throw new Error(t().customDuplicate)
+  return row
 }
 
-/** Drop the channel and its stored videos — unless it is also a subscription. */
-export async function removeCustomChannel(channelId: string): Promise<boolean> {
-  const removed = await removeCustomChannelRow(channelId)
-  if (!removed) return false
+/**
+ * Take the channel out of a folder. Its stored videos go once no folder lists
+ * it any more — unless it is also a subscription.
+ */
+export async function removeCustomChannel(channelId: string, folderId: string): Promise<boolean> {
+  const removed = await removeCustomChannelRow(channelId, folderId)
+  if (removed !== 'dropped') return Boolean(removed)
   const subscribed = (await getAllChannels()).some((c) => c.channelId === channelId)
   if (!subscribed) await replaceChannelVideos(channelId, [])
   return true
@@ -149,18 +152,19 @@ function asChannel(c: CustomChannel): Channel {
 }
 
 /**
- * Pull the last 14 days of uploads for every custom channel, one channel at a
+ * Pull the last 14 days of uploads for one folder's channels, one channel at a
  * time. Videos land in the shared store, so a channel that is also subscribed
  * keeps one consistent set of rows.
  */
 export async function runCustomFetch(
+  folderId: string,
   onProgress: (p: CustomFetchProgress) => void,
 ): Promise<{ updated: number; errors: number; quotaRemaining?: number }> {
   await hydrateLocale()
   const apiKey = (await getSettings()).youtubeApiKey?.trim() || ''
   if (!apiKey) throw new Error(t().missingApiKey)
 
-  const list = await getCustomChannels()
+  const list = await getCustomChannels(folderId)
   if (!list.length) throw new Error(t().customEmptyList)
 
   try {
@@ -234,8 +238,9 @@ export async function runCustomFetch(
 
 /* ── Query ── */
 
-/** Videos from the custom list only, filtered and ranked for the Custom tab. */
+/** Videos from one custom folder only, filtered and ranked for the Custom tab. */
 export async function queryCustomVideos(opts: {
+  folderId: string
   days: DayWindow
   hideShorts: boolean
   search?: string
@@ -246,7 +251,7 @@ export async function queryCustomVideos(opts: {
   maxDurationSec?: number
 }) {
   const [custom, store, flags, meta] = await Promise.all([
-    getCustomChannels(),
+    getCustomChannels(opts.folderId),
     loadStore(),
     getVideoFlags(),
     readMetaSnapshot(),
